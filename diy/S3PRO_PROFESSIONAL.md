@@ -4,11 +4,12 @@ This experimental community fork targets the LilyGO T-Display S3 Pro Camera with
 
 ## Features
 
-- Direct touchscreen navigation, including camera controls and HOME navigation.
+- Direct touchscreen navigation, including camera controls and HOME navigation. HOME cancels unconfirmed settings changes in the supported menus without bypassing sensitive-operation confirmations.
+- Centered **PROFESSIONAL / DIY Edition** branding beside the Jade logo and gold startup branding; warm gold (#E7BD73) independent of the selected UI theme.
 - Camera and Bluetooth coexistence fixes, fast preview, bounded frame recovery and numeric diagnostics.
 - OV5640 autofocus with verified burst upload and native fallback; GC0308 remains fixed-focus.
 - Adjustable display brightness, battery/charging readout, power management and external-power-aware camera lamp.
-- Security Center (actual secure boot, flash-encryption mode and eFuse readout); Hardware Diagnostics.
+- Security Center (actual secure boot, flash-encryption mode and eFuse readout); Hardware Diagnostics. Both are accessible before loading a seed via Options → Device → Info. Security Center is also accessible via Options → Device → Settings.
 - QR illumination/contrast hints, without modifying QR payloads or the entropy collection path.
 - Experimental microSD support: card information, PSBT signing/export, single-signer xpub export and standard sorted BIP48 Bitcoin multisig descriptor export. Existing signing confirmations remain required. No USB-host/OTG activation is introduced by these SD actions.
 
@@ -63,12 +64,14 @@ python -m serial.tools.list_ports -v
 python jade_ota.py --serialport COM9 --skipble --noagent --fwfile-uncompressed build\jade.bin
 ```
 
-COM9 is only an example. Check the target device before accepting the update. Keep a safe backup of your existing signed firmware and key. For brand-new, unprovisioned hardware only, follow the repository's [DIY Guide](README.md) and Espressif secure boot / flash encryption provisioning guidance. First secure boot can permanently burn eFuses. Do not flash bootloader or app separately with hard-coded offsets copied from another build; use the actual build's partition layout and verify all images before the first normal boot.
+COM9 is only an example. The serial OTA preflight waits for the connection to settle and tolerates up to three narrowly matched stale invalid-request framing errors while waiting for the matching version response. It fails on unexpected responses and does not retry firmware writes or bypass signature validation. Check the target device before accepting the update. Keep a safe backup of your existing signed firmware and key. For brand-new, unprovisioned hardware only, follow the repository's [DIY Guide](README.md) and Espressif secure boot / flash encryption provisioning guidance. First secure boot can permanently burn eFuses. Do not flash bootloader or app separately with hard-coded offsets copied from another build; use the actual build's partition layout and verify all images before the first normal boot.
 
 ## Test checklist
 
 - Security Center: Secure Boot V2 enabled, Flash Encryption Release, Pad JTAG hard disabled, USB JTAG disabled, ROM Download disabled. Per-interface ROM download fuses can be clear when the global disable fuse is set.
-- Test touch in menus and while scanning QR, HOME, camera rotation, Bluetooth on/off and repeated camera open/close.
+- Before importing a seed, check Options → Device → Info (Firmware Version, Device Info, Security Center and Hardware Diagnostics), and Options → Device → Settings → Security Center. The uninitialized Device menu has only Settings and Info; no additional Factory Reset route is introduced.
+- Test touch in menus and while scanning QR, HOME cancellation of unconfirmed settings, camera rotation, Bluetooth on/off and repeated camera open/close.
+- Verify that the startup and home-screen wordmarks remain warm gold after selecting a different menu theme.
 - Confirm GC0308 vs OV5640 in Hardware Diagnostics after opening an interactive scan. Test OV5640 autofocus and external-power-dependent lamp.
 - For microSD, use a FAT32 card inserted before power-on. Do not insert sensitive seed files. Use disposable wallet data and small test transactions. Verify Sparrow addresses, receive/change branches, policies and signed PSBT outputs independently before using funds. Descriptor export is watch-only but reveals wallet history/address information; keep the card private.
 - Hardware Diagnostics reports numeric status only. It does not measure RNG entropy quality or certify the security of the device.

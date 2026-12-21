@@ -196,6 +196,9 @@ gui_activity_t* make_unlocked_settings_activity(void);
 
 gui_activity_t* make_wallet_settings_activity(void);
 gui_activity_t* make_device_settings_activity(void);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+gui_activity_t* make_s3pro_uninitialised_device_settings_activity(void);
+#endif
 gui_activity_t* make_usbstorage_settings_activity(bool unlocked);
 gui_activity_t* make_authentication_activity(bool initialised_and_pin_unlocked);
 gui_activity_t* make_prefs_settings_activity(bool initialised_and_locked, gui_view_node_t** qr_mode_network_item);
@@ -957,11 +960,17 @@ static void handle_ble(void)
 
     gui_view_node_t* ble_status_item = NULL;
     gui_activity_t* const act = make_ble_activity(&ble_status_item);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act->touch_home_enabled, true, __ATOMIC_RELEASE);
+#endif
     update_ble_status_item(ble_status_item, enabled);
     gui_set_current_activity(act);
 
     gui_view_node_t* status_textbox = NULL;
     gui_activity_t* const act_status = make_carousel_activity("Bluetooth Status", NULL, &status_textbox);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act_status->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     update_ble_carousel_label(status_textbox, enabled);
 
     while (true) {
@@ -969,11 +978,21 @@ static void handle_ble(void)
         gui_set_current_activity(act);
 
         int32_t ev_id = gui_activity_wait_button(act, BTN_BLE_EXIT);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (ev_id == BTN_S3PRO_TOUCH_HOME || gui_s3pro_home_pending()) {
+            return;
+        }
+#endif
         if (ev_id == BTN_BLE_STATUS) {
             gui_set_current_activity(act_status);
             while (true) {
                 update_ble_carousel_label(status_textbox, enabled);
                 if (gui_activity_wait_event(act_status, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                    if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+                        return;
+                    }
+#endif
                     if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
                         enabled = !enabled; // Just toggle label at this point
                     } else if (ev_id == gui_get_click_event()) {
@@ -1011,6 +1030,11 @@ static void handle_ble(void)
             // Done
             break;
         }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (gui_s3pro_home_pending()) {
+            return;
+        }
+#endif
     }
 }
 #else
@@ -1376,16 +1400,25 @@ static void handle_passphrase_prefs()
     gui_view_node_t* frequency_item = NULL;
     gui_view_node_t* method_item = NULL;
     gui_activity_t* const act = make_bip39_passphrase_prefs_activity(&frequency_item, &method_item);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act->touch_home_enabled, true, __ATOMIC_RELEASE);
+#endif
     update_menu_item(frequency_item, "Frequency", passphrase_frequency_desc_from_flags(freq, menu_freq_shortname));
     update_menu_item(method_item, "Method", passphrase_method_desc_from_flags(type));
     gui_set_current_activity(act);
 
     gui_view_node_t* frequency_textbox = NULL;
     gui_activity_t* const act_freq = make_carousel_activity("Frequency", NULL, &frequency_textbox);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act_freq->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     gui_update_text(frequency_textbox, passphrase_frequency_desc_from_flags(freq, carousel_freq_shortname));
 
     gui_view_node_t* method_textbox = NULL;
     gui_activity_t* const act_method = make_carousel_activity("Method", NULL, &method_textbox);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act_method->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     gui_update_text(method_textbox, passphrase_method_desc_from_flags(type));
 
     while (true) {
@@ -1393,12 +1426,22 @@ static void handle_passphrase_prefs()
         gui_set_current_activity(act);
 
         int32_t ev_id = gui_activity_wait_button(act, BTN_PASSPHRASE_EXIT);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (ev_id == BTN_S3PRO_TOUCH_HOME || gui_s3pro_home_pending()) {
+            return;
+        }
+#endif
         if (ev_id == BTN_PASSPHRASE_FREQUENCY) {
             // Never -> Once -> Always -> Once ...
             gui_set_current_activity(act_freq);
             while (true) {
                 gui_update_text(frequency_textbox, passphrase_frequency_desc_from_flags(freq, carousel_freq_shortname));
                 if (gui_activity_wait_event(act_freq, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                    if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+                        return;
+                    }
+#endif
                     if (ev_id == GUI_WHEEL_LEFT_EVENT) {
                         freq = (freq == PASSPHRASE_NEVER  ? PASSPHRASE_ALWAYS
                                 : freq == PASSPHRASE_ONCE ? PASSPHRASE_NEVER
@@ -1420,6 +1463,11 @@ static void handle_passphrase_prefs()
             while (true) {
                 gui_update_text(method_textbox, passphrase_method_desc_from_flags(type));
                 if (gui_activity_wait_event(act_method, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                    if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+                        return;
+                    }
+#endif
                     if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
                         type = (type == PASSPHRASE_FREETEXT ? PASSPHRASE_WORDLIST : PASSPHRASE_FREETEXT);
                     } else if (ev_id == gui_get_click_event()) {
@@ -1435,6 +1483,11 @@ static void handle_passphrase_prefs()
             // Done
             break;
         }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (gui_s3pro_home_pending()) {
+            return;
+        }
+#endif
     }
 
     // If user updated the passphrase settings, save the new settings
@@ -1759,6 +1812,9 @@ static void handle_screen_brightness(void)
 
     gui_view_node_t* item_text = NULL;
     gui_activity_t* const act = make_carousel_activity("Brightness", NULL, &item_text);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     JADE_ASSERT(item_text);
     gui_update_text(item_text, LABELS[new_brightness - 1]);
     gui_set_current_activity(act);
@@ -1768,6 +1824,12 @@ static void handle_screen_brightness(void)
     while (!done) {
         // wait for a GUI event
         gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+            power_backlight_on(initial_brightness);
+            return; // discard unconfirmed setting
+        }
+#endif
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY)
         // Match TTGO value-selection direction to the rest of its numeric entry UI.
@@ -1847,6 +1909,9 @@ static void handle_idle_timeout(void)
 
     gui_view_node_t* item_text = NULL;
     gui_activity_t* const act = make_carousel_activity("Idle Timeout", NULL, &item_text);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     JADE_ASSERT(item_text);
     update_idle_timeout_text(item_text, new_timeout);
     gui_set_current_activity(act);
@@ -1856,6 +1921,11 @@ static void handle_idle_timeout(void)
     while (!done) {
         // wait for a GUI event
         gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+            return; // discard unconfirmed setting
+        }
+#endif
 
         switch (ev_id) {
         case GUI_WHEEL_LEFT_EVENT:
@@ -1902,6 +1972,9 @@ static void handle_display_theme(void)
 
     gui_view_node_t* item_text = NULL;
     gui_activity_t* const act = make_carousel_activity("Theme", NULL, &item_text);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     JADE_ASSERT(item_text);
     gui_update_text(item_text, THEME_NAMES[new_theme]);
     gui_set_current_activity(act);
@@ -1911,6 +1984,12 @@ static void handle_display_theme(void)
     while (!done) {
         // wait for a GUI event
         gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+            gui_set_highlight_color(initial_theme < GUI_NUM_DISPLAY_THEMES ? initial_theme : 0);
+            return; // discard unconfirmed setting
+        }
+#endif
 
         switch (ev_id) {
         case GUI_WHEEL_LEFT_EVENT:
@@ -2047,9 +2126,17 @@ static bool s3pro_info_page(const char* title, const char* lines[], size_t count
     btn_data_t footer = { .txt = more ? "Next" : "Done", .font = GUI_DEFAULT_FONT,
         .ev_id = BTN_YES, .borders = GUI_BORDER_TOP };
     gui_activity_t* const page = make_show_message_activity(lines, count, title, hdr, 2, &footer, 1);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&page->touch_home_enabled, true, __ATOMIC_RELEASE);
+#endif
     gui_set_current_activity_ex(page, true);
     int32_t event;
     while (gui_activity_wait_event(page, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (event == BTN_S3PRO_TOUCH_HOME || gui_s3pro_home_pending()) {
+            return false;
+        }
+#endif
         if (event == BTN_BACK) {
             return false;
         }
@@ -2223,7 +2310,8 @@ static void handle_display_battery_volts(void)
         snprintf(usb, sizeof(usb), "USB input: none");
         snprintf(charge, sizeof(charge), "Not charging from USB");
     }
-    await_message_4(bat, sys, usb, charge);
+    const char* lines[] = { bat, sys, usb, charge };
+    s3pro_info_page("Power Info", lines, 4, false);
 #else
     char power_status[32] = "NO BAT";
 #ifdef CONFIG_HAS_AXP
@@ -2284,6 +2372,9 @@ static void handle_network_type(gui_view_node_t* network_type_item)
 
     gui_view_node_t* network_textbox = NULL;
     gui_activity_t* const act_network = make_carousel_activity("Network Type", NULL, &network_textbox);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    __atomic_store_n(&act_network->touch_home_gui_event, true, __ATOMIC_RELEASE);
+#endif
     update_network_carousel_item(network_textbox, type);
 
     // Show, and await button click
@@ -2292,6 +2383,11 @@ static void handle_network_type(gui_view_node_t* network_type_item)
     int32_t ev_id;
     while (true) {
         if (gui_activity_wait_event(act_network, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (ev_id == GUI_S3PRO_HOME_EVENT || gui_s3pro_home_pending()) {
+                return; // leave the active network restriction unchanged
+            }
+#endif
             if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
                 type = type == NETWORK_TYPE_TEST ? NETWORK_TYPE_MAIN
                                                  : NETWORK_TYPE_TEST; // Just toggle label at this point
@@ -2358,6 +2454,11 @@ static void handle_settings(const bool startup_menu)
         int32_t ev_id;
         gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (gui_s3pro_take_home_request()) {
+            break; // HOME takes precedence over a competing menu selection
+        }
+#endif
         switch (ev_id) {
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
@@ -2384,6 +2485,13 @@ static void handle_settings(const bool startup_menu)
 
         case BTN_SETTINGS_DEVICE:
         case BTN_SETTINGS_INFO_EXIT:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        case BTN_SETTINGS_PREFS_EXIT:
+            // Device is now reachable from Options even without a loaded seed.
+            act = hw_locked_uninitialised ? make_s3pro_uninitialised_device_settings_activity()
+                                          : make_device_settings_activity();
+            break;
+#else
             // Change to 'Device' menu
             act = make_device_settings_activity();
             break;
@@ -2392,6 +2500,7 @@ static void handle_settings(const bool startup_menu)
             // Change to 'Device' menu (or 'uninitialised options' menu)
             act = hw_locked_uninitialised ? make_uninitialised_settings_activity() : make_device_settings_activity();
             break;
+#endif
 
         case BTN_SETTINGS_INFO:
         case BTN_SETTINGS_DEVICE_INFO_EXIT:
@@ -2400,6 +2509,13 @@ static void handle_settings(const bool startup_menu)
             break;
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        case BTN_S3PRO_PREFS_SECURITY_CENTER:
+            s3pro_show_security_center();
+            act = make_prefs_settings_activity(hw_locked_initialised, hw_qr_mode ? &network_type_item : NULL);
+            if (network_type_item) {
+                update_network_menu_label(network_type_item);
+            }
+            break;
         case BTN_S3PRO_BOOT_SECURITY_CENTER:
             s3pro_show_security_center();
             act = create_settings_menu(startup_menu);
@@ -2467,6 +2583,10 @@ static void handle_settings(const bool startup_menu)
 #ifdef CONFIG_HAS_BATTERY
         case BTN_SETTINGS_DEVICE_INFO_BATTERY:
             handle_display_battery_volts();
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            // Power Info uses s3pro_info_page(), which frees the previous menu.
+            act = make_device_info_activity();
+#endif
             break;
 #endif
 
@@ -2696,6 +2816,11 @@ static void handle_session(void)
     while (true) {
         gui_set_current_activity(act);
         if (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (gui_s3pro_take_home_request()) {
+                return;
+            }
+#endif
             switch (ev_id) {
             case BTN_SESSION_LOGOUT:
                 // Logout of current wallet, delete keychain
@@ -2747,6 +2872,11 @@ static void handle_qr_mode(void)
     while (!done) {
         gui_set_current_activity(act);
         if (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (gui_s3pro_take_home_request()) {
+                return;
+            }
+#endif
             switch (ev_id) {
             case BTN_CONNECT_QR_PIN:
                 done = offer_pinserver_qr_unlock();

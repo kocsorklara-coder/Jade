@@ -237,6 +237,40 @@ def get_version_info(jade):
     return info
 
 
+def get_serial_version_info(jade):
+    # The ESP32-S3 may reject stale partial CBOR from an earlier serial
+    # session immediately before returning the requested version information.
+    # Limit recovery to this read-only preflight, not OTA or other RPC calls.
+    time.sleep(2)
+    interface = jade.jade
+    request = interface.build_request(os.urandom(6).hex(), 'get_version_info')
+    interface.write_request(request)
+
+    ignored = 0
+    while True:
+        reply = interface.read_response()
+        error = reply.get('error')
+        if (reply.get('id') == '00' and isinstance(error, dict)
+                and 'result' not in reply and error.get('code') == -32600
+                and error.get('message') == 'Invalid RPC Request message'
+                and isinstance(error.get('data'), bytes)
+                and error['data'].isdigit() and ignored < 3):
+            ignored += 1
+            logger.warning('Discarded stale serial framing error, waiting for matching version reply')
+            continue
+
+        # Do not accept another request's response, retry firmware writes,
+        # ignore any other error, or proceed without a valid matching reply.
+        if reply.get('id') != request['id']:
+            raise RuntimeError('Unexpected response during OTA serial preflight')
+        interface.validate_reply(request, reply)
+        info = jade._get_result_or_raise_error(reply)
+        if not isinstance(info, dict):
+            raise RuntimeError('Invalid version information during OTA serial preflight')
+        logger.info(f'Jade device for OTA: {json.dumps(info, indent=4)}')
+        return info
+
+
 # Returns whether we have ble and the id of the jade
 def get_bleid(info):
     has_radio = info['JADE_CONFIG'] == 'BLE'
@@ -525,7 +559,7 @@ if __name__ == '__main__':
             with JadeAPI.create_serial(device=args.serialport, timeout=args.serialtimeout) as jade:
                 # By default serial uses extended-replies
                 extended_replies = not args.noextendedreplies
-                info = get_version_info(jade)
+                info = get_serial_version_info(jade)
                 has_radio, bleid = ota(args, jade, info, extended_replies)
 
         elif not args.skipble:
