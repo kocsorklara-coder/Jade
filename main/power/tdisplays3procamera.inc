@@ -111,6 +111,8 @@ static esp_err_t sy6970_get_vbus_status(uint8_t* const vbus_status)
     return ret;
 }
 
+#include "power/tdisplays3pro_extras.inc"
+
 esp_err_t power_init(void)
 {
     if (CONFIG_I2C_SDA < 0 || CONFIG_I2C_SCL < 0) {
@@ -126,18 +128,18 @@ esp_err_t power_init(void)
     I2C_CHECK_RET(sy6970_update_bits(SY6970_REG_ADC_CONTROL, 0, SY6970_ADC_ENABLE | SY6970_ADC_CONTINUOUS));
     I2C_CHECK_RET(sy6970_update_bits(SY6970_REG_CHARGE_TIMER_CONTROL, SY6970_WATCHDOG_TIMER_MASK, 0));
 
+    s3pro_extra_init();
     return ESP_OK;
 }
 
 esp_err_t power_shutdown(void)
 {
+    s3pro_extra_shutdown();
     esp_deep_sleep_start();
     return ESP_OK;
 }
 
 esp_err_t power_screen_on(void) { return ESP_OK; }
-esp_err_t power_backlight_on(const uint8_t brightness) { return ESP_OK; }
-esp_err_t power_backlight_off(void) { return ESP_OK; }
 esp_err_t power_camera_on(void) { return ESP_OK; }
 esp_err_t power_camera_off(void)
 {
