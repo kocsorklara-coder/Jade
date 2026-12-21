@@ -34,10 +34,12 @@ findstr /I "CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA CONFIG_CAMERA_AF_SUPPORT 
 
 Verify the board, camera and touch options and that Secure Boot V2, signing, Release-mode flash encryption and ROM Download disable are configured. `CONFIG_DEBUG_MODE` must not be set. A build configuration alone does not prove that the real eFuses have been provisioned.
 
-The dependencies are downloaded by configuration. Reset the defaults path left by `mkdefaults.py` and give the build an explicit version ending in DIY (derived from the checked-out Git revision):
+The dependencies are downloaded by configuration. The fork may not have release tags, so fetch the official upstream tags first (this does not merge or modify the checked-out source). Reset the defaults path left by `mkdefaults.py` and give the build an explicit version ending in DIY, based on the nearest upstream version tag and checked-out Git revision. Stop if the tag lookup fails:
 
 ```cmd
-for /f "delims=" %V in ('git describe --tags --always') do set "JADE_DIY_VERSION=%V-DIY"
+git fetch --tags https://github.com/Blockstream/Jade.git
+git describe --tags --match "1.*"
+for /f "delims=" %V in ('git describe --tags --match "1.*"') do set "JADE_DIY_VERSION=%V-DIY"
 idf.py -D SDKCONFIG_DEFAULTS=sdkconfig.defaults -D PROJECT_VER=%JADE_DIY_VERSION% reconfigure
 python tools\prepare_s3pro_camera.py
 idf.py build
