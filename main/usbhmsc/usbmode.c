@@ -962,6 +962,7 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
     const size_t filename_len = strlen(filename);
 
     bool b64 = false;
+    size_t psbt_capacity = psbt_len;
     uint8_t* psbt_bytes = ctx->sdcard ? malloc(psbt_len) : JADE_MALLOC_PREFER_SPIRAM(psbt_len);
     if (!psbt_bytes) {
         await_error("Not enough memory");
@@ -972,12 +973,18 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
     const size_t bytes_read = ctx->sdcard ? s3pro_sd_read_exact(filename, psbt_bytes, psbt_len)
                                         : read_file_to_buffer(filename, psbt_bytes, psbt_len);
     if (bytes_read != psbt_len) {
+        wally_bzero(psbt_bytes, psbt_capacity);
         free(psbt_bytes);
         await_error("PSBT file read failed");
         return false;
     }
     if ((ctx->sdcard && memcmp(psbt_bytes, "psbt\xff", 5))
         || !deserialise_psbt(psbt_bytes, psbt_len, &psbt) || !psbt) {
+        // A malformed binary SD PSBT is not base64.
+        if (ctx->sdcard && !memcmp(psbt_bytes, "psbt\xff", 5)) {
+            await_error("Invalid binary PSBT");
+            goto cleanup;
+        }
         // Failed ...
         // Try to interpret as base64 text file
 
@@ -994,12 +1001,15 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
         }
         psbt_bytes = ctx->sdcard ? malloc(psbt_len) : JADE_MALLOC_PREFER_SPIRAM(psbt_len); // sufficient
         if (!psbt_bytes) {
+            wally_bzero(psbt64, psbt_capacity);
             free(psbt64);
             await_error("Not enough memory");
             goto cleanup;
         }
         const int wret = wally_base64_n_to_bytes(psbt64, psbt_len, 0, psbt_bytes, psbt_len, &written);
+        wally_bzero(psbt64, psbt_capacity);
         free(psbt64);
+        psbt_capacity = psbt_len;
 
         if (wret != WALLY_OK || !written || written > psbt_len) {
             await_error("Failed to load PSBT");
@@ -1017,9 +1027,11 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
     }
 
     // Free bytes loaded from file
+    wally_bzero(psbt_bytes, psbt_capacity);
     free(psbt_bytes);
     psbt_bytes = NULL;
     psbt_len = 0;
+    psbt_capacity = 0;
 
     // Sign PSBT through the existing Jade engine. The SD feature is Bitcoin-only.
     size_t signatures_before = 0;
@@ -1084,6 +1096,7 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
         }
         const size_t psbt64_len = strlen(psbt64);
         const size_t written = s3pro_storage_write_file(ctx, output_filename, (const uint8_t*)psbt64, psbt64_len);
+        wally_bzero(psbt64, psbt64_len);
         JADE_WALLY_VERIFY(wally_free_string(psbt64));
         if (written != psbt64_len) {
             await_error_2("Failed to", "write PSBT");
@@ -1095,6 +1108,7 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
             await_error_2("Failed to", "serialise PSBT");
             goto cleanup;
         }
+        psbt_capacity = psbt_len;
         const size_t written = s3pro_storage_write_file(ctx, output_filename, psbt_bytes, psbt_len);
         if (written != psbt_len) {
             await_error_2("Failed to", "write PSBT");
@@ -1115,7 +1129,10 @@ cleanup:
     if (psbt) {
         JADE_WALLY_VERIFY(wally_psbt_free(psbt));
     }
-    free(psbt_bytes);
+    if (psbt_bytes) {
+        wally_bzero(psbt_bytes, psbt_capacity);
+        free(psbt_bytes);
+    }
 
     return retval;
 }
