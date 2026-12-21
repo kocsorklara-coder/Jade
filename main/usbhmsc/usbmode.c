@@ -28,6 +28,15 @@
 
 #include <wally_descriptor.h>
 #include <wally_psbt.h>
+#include <wally_psbt_members.h>
+#include <strings.h>
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+#include "../multisig.h"
+#include "driver/sdspi_host.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+#endif
 
 gui_activity_t* make_usb_connect_activity(const char* title);
 void await_qr_help_activity(const char* url);
@@ -49,6 +58,11 @@ bool handle_xpub_options(uint32_t* qr_flags, bool for_descriptor);
 #define MIN_PSBT_FILE_SIZE 32
 #define MAX_PSBT_FILE_SIZE MAX_INPUT_MSG_SIZE
 
+// Use a short, dedicated mount point. Do not mount arbitrary subdirectories.
+#define S3PRO_SD_MOUNT_POINT "/sd"
+#define S3PRO_SD_NAME_MAX 48
+#define S3PRO_SD_SCAN_MAX 256
+
 static const char FW_SUFFIX[] = "_fw.bin";
 static const char HASH_SUFFIX[] = ".hash";
 
@@ -65,7 +79,31 @@ typedef bool (*filename_filter_fn_t)(const char* path, const char* filename, con
 typedef struct {
     const char* extra_path;
     void* ctx;
+    bool sdcard; // only the explicit SD menu sets this flag
 } usbstorage_action_context_t;
+
+static const char* s3pro_storage_mount_point(const usbstorage_action_context_t* ctx)
+{
+    return ctx->sdcard ? S3PRO_SD_MOUNT_POINT : USBSTORAGE_MOUNT_POINT;
+}
+
+// Restrict SD filenames to visible ASCII and a single root-directory component.
+// No controls, path separators, leading dots, or ambiguous trailing whitespace.
+static bool s3pro_sd_safe_name(const char* name, size_t len)
+{
+    if (!len || len > S3PRO_SD_NAME_MAX || name[0] == '.' || name[0] == ' '
+        || name[len - 1] == '.' || name[len - 1] == ' ') {
+        return false;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = (unsigned char)name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '.' || c == '_' || c == '-' || c == ' ')) {
+            return false;
+        }
+    }
+    return true;
+}
 
 // Function/action to call on a usb-storage directory
 typedef bool (*usbstorage_action_fn_t)(const usbstorage_action_context_t* ctx);
@@ -138,12 +176,75 @@ static WARN_UNUSED_RESULT size_t write_buffer_to_file(const char* filename, cons
     return bytes_written;
 }
 
+// Exclusive SD write: never overwrite the input transaction or an earlier export.
+// Flush the data to the card, and only report success if both sync and close succeed.
+static size_t s3pro_sd_write_new(const char* filename, const uint8_t* buffer, size_t len)
+{
+    const int fd = open(filename, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) {
+        return 0;
+    }
+    size_t written = 0;
+    while (written < len) {
+        const ssize_t n = write(fd, buffer + written, len - written);
+        if (n <= 0) {
+            break;
+        }
+        written += (size_t)n;
+    }
+    const bool synced = written == len && fsync(fd) == 0;
+    const bool closed = close(fd) == 0;
+    if (!synced || !closed) {
+        // Best effort cleanup; do not silently claim success if media was removed.
+        if (unlink(filename) != 0) {
+            JADE_LOGW("Could not remove incomplete SD export");
+        }
+        return 0;
+    }
+    return written;
+}
+
+static size_t s3pro_storage_write_file(const usbstorage_action_context_t* ctx, const char* filename,
+    const uint8_t* buffer, size_t len)
+{
+    return ctx->sdcard ? s3pro_sd_write_new(filename, buffer, len) : write_buffer_to_file(filename, buffer, len);
+}
+
+// Read only exactly the expected number of bytes, using the opened file's size.
+// No assert on a changed/truncated file or unexpected EOF.
+static size_t s3pro_sd_read_exact(const char* filename, uint8_t* buffer, size_t len)
+{
+    const int fd = open(filename, O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    struct stat st;
+    size_t received = 0;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && (size_t)st.st_size == len) {
+        while (received < len) {
+            const ssize_t n = read(fd, buffer + received, len - received);
+            if (n <= 0) {
+                break;
+            }
+            received += (size_t)n;
+        }
+        uint8_t extra;
+        if (received == len && read(fd, &extra, 1) != 0) {
+            received = 0;
+        }
+    }
+    if (close(fd) != 0) {
+        received = 0;
+    }
+    return received;
+}
+
 // Display list of files, and return if user selects one
 // Must be passed predicate to filter filenames
 // NOTE: 'extra_path' (input) is relative to the mount point, but 'filename' (output) will be the full path including
 // the path to the mount point.  eg. path: "/fws" -> filename: "/usb/fws/1.0.31-beta2_ble_1356784_fw.bin"
-static bool select_file_from_filtered_list(const char* title, const char* const extra_path, filename_filter_fn_t filter,
-    char* filename, const size_t filename_len)
+static bool select_file_from_filtered_list(const char* title, const usbstorage_action_context_t* ctx,
+    filename_filter_fn_t filter, char* filename, const size_t filename_len)
 {
     JADE_ASSERT(title);
     // extra_path is optional
@@ -152,23 +253,32 @@ static bool select_file_from_filtered_list(const char* title, const char* const 
     JADE_ASSERT(filename_len == MAX_FILENAME_SIZE);
 
     char path[MAX_FILENAME_SIZE];
-    int ret = snprintf(path, sizeof(path), "%s%s", USBSTORAGE_MOUNT_POINT, extra_path ? extra_path : "");
+    JADE_ASSERT(ctx);
+    const char* extra_path = ctx->extra_path;
+    int ret = snprintf(path, sizeof(path), "%s%s", s3pro_storage_mount_point(ctx), extra_path ? extra_path : "");
     JADE_ASSERT(ret > 0 && ret < sizeof(path));
     const size_t path_len = strlen(path);
 
     DIR* const dir = opendir(path);
     if (!dir) {
-        await_message("Error opening USB storage");
+        await_message(ctx->sdcard ? "Error opening microSD" : "Error opening USB storage");
         return false;
     }
 
     char* filenames[MAX_FILE_ENTRIES] = {};
     size_t num_files = 0;
+    size_t scanned = 0;
+    bool scan_failed = false;
 
     while (num_files < MAX_FILE_ENTRIES) {
+        if (ctx->sdcard && scanned++ >= S3PRO_SD_SCAN_MAX) {
+            scan_failed = true;
+            break;
+        }
         errno = 0;
         const struct dirent* const entry = readdir(dir);
         if (errno || !entry) {
+            scan_failed = errno != 0;
             break;
         }
 
@@ -187,14 +297,24 @@ static bool select_file_from_filtered_list(const char* title, const char* const 
                 continue;
             }
 
+            if (ctx->sdcard && !s3pro_sd_safe_name(entry->d_name, d_name_len)) {
+                continue;
+            }
+
             // Offer to filter function
-            if (!filter(path, entry->d_name, d_name_len)) {
+            if (!filter(path, entry->d_name, d_name_len)
+                && !(ctx->sdcard && d_name_len > strlen(PSBT_SUFFIX)
+                    && strcasecmp(entry->d_name + d_name_len - strlen(PSBT_SUFFIX), PSBT_SUFFIX) == 0)) {
                 // Does not pass filter - skip
                 continue;
             }
 
             // Add to list of candidate files
             filenames[num_files] = strdup(entry->d_name);
+            if (ctx->sdcard && !filenames[num_files]) {
+                scan_failed = true;
+                break;
+            }
             JADE_ASSERT(filenames[num_files]);
             ++num_files;
         }
@@ -202,11 +322,24 @@ static bool select_file_from_filtered_list(const char* title, const char* const 
 
     if (closedir(dir)) {
         JADE_LOGE("Error closing directory");
+        scan_failed = true;
+    }
+
+    if (ctx->sdcard && scan_failed) {
+        for (size_t i = 0; i < num_files; ++i) {
+            free(filenames[i]);
+        }
+        await_error_2("Card read error or", "too many files");
+        return false;
     }
 
     if (!num_files) {
         // No candidate files
-        await_message("No matching files found");
+        if (ctx->sdcard) {
+            await_message_3("No matching PSBT files", "Use a short filename", "in the card root.");
+        } else {
+            await_message("No matching files found");
+        }
         return false;
     }
 
@@ -229,7 +362,8 @@ static bool select_file_from_filtered_list(const char* title, const char* const 
         JADE_ASSERT(selected <= num_files);
         if (selected < num_files) {
             // File item
-            ret = snprintf(label, sizeof(label), "Candidate file %u/%u :", selected + 1, num_files);
+            ret = snprintf(label, sizeof(label), ctx->sdcard ? "PSBT %u/%u" : "Candidate file %u/%u :",
+                selected + 1, num_files);
             JADE_ASSERT(ret > 0 && ret < sizeof(label));
             gui_update_text(label_item, label);
             gui_update_text(filename_item, filenames[selected]);
@@ -256,7 +390,7 @@ static bool select_file_from_filtered_list(const char* title, const char* const 
                 }
             }
 
-            if (ev_id == BTN_SETTINGS_USBSTORAGE_HELP) {
+            if (!ctx->sdcard && ev_id == BTN_SETTINGS_USBSTORAGE_HELP) {
                 await_qr_help_activity("blkstrm.com/jadeusbstorage");
                 gui_set_current_activity(act);
             }
@@ -270,6 +404,22 @@ static bool select_file_from_filtered_list(const char* title, const char* const 
         JADE_ASSERT(ret > 0 && ret < filename_len);
     } else {
         done = false; // ie. cancelled, no filename copied
+    }
+
+    if (done && ctx->sdcard) {
+        // The carousel may clip long names. Show every character before opening.
+        char lines[3][17] = { { 0 } };
+        const char* const name = filenames[selected];
+        const size_t len = strlen(name);
+        const char* message[4] = { "Open this PSBT?" };
+        size_t rows = 1;
+        for (size_t offset = 0; offset < len; offset += 16) {
+            const size_t n = len - offset < 16 ? len - offset : 16;
+            memcpy(lines[rows - 1], name + offset, n);
+            message[rows] = lines[rows - 1];
+            ++rows;
+        }
+        done = await_continueback_activity("Select File", message, rows, false, NULL);
     }
 
     // Free the duplicated filename strings
@@ -722,7 +872,7 @@ static bool initiate_usb_ota(const usbstorage_action_context_t* ctx)
 
     char filename[MAX_FILENAME_SIZE];
     if (!select_file_from_filtered_list(
-            "Select Firmware", ctx->extra_path, is_full_fw_file, filename, sizeof(filename))) {
+            "Select Firmware", ctx, is_full_fw_file, filename, sizeof(filename))) {
         // User abandoned
         return false;
     }
@@ -768,6 +918,22 @@ static bool is_psbt_file(const char* path, const char* filename, const size_t fi
     return STR_ENDSWITH(filename, filename_len, PSBT_SUFFIX, strlen(PSBT_SUFFIX));
 }
 
+// New signatures (not just a successful return from the signing engine).
+// Include legacy/segwit ECDSA signatures, Taproot key signatures and leaf sigs.
+static bool s3pro_sd_signature_count(const struct wally_psbt* psbt, size_t* count)
+{
+    *count = 0;
+    for (size_t i = 0; i < psbt->num_inputs; ++i) {
+        size_t taproot_len = 0;
+        if (wally_psbt_get_input_taproot_signature_len(psbt, i, &taproot_len) != WALLY_OK) {
+            return false;
+        }
+        *count += psbt->inputs[i].signatures.num_items + psbt->inputs[i].taproot_leaf_signatures.num_items
+            + (taproot_len != 0);
+    }
+    return true;
+}
+
 static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
 {
     JADE_ASSERT(ctx);
@@ -776,7 +942,7 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
     JADE_ASSERT(!ctx->ctx);
 
     char filename[MAX_FILENAME_SIZE];
-    if (!select_file_from_filtered_list("Select PSBT", ctx->extra_path, is_psbt_file, filename, sizeof(filename))) {
+    if (!select_file_from_filtered_list("Select PSBT", ctx, is_psbt_file, filename, sizeof(filename))) {
         return false;
     }
 
@@ -796,16 +962,22 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
     const size_t filename_len = strlen(filename);
 
     bool b64 = false;
-    uint8_t* psbt_bytes = JADE_MALLOC_PREFER_SPIRAM(psbt_len);
+    uint8_t* psbt_bytes = ctx->sdcard ? malloc(psbt_len) : JADE_MALLOC_PREFER_SPIRAM(psbt_len);
+    if (!psbt_bytes) {
+        await_error("Not enough memory");
+        return false;
+    }
 
     // Try to read as binary psbt first
-    const size_t bytes_read = read_file_to_buffer(filename, psbt_bytes, psbt_len);
+    const size_t bytes_read = ctx->sdcard ? s3pro_sd_read_exact(filename, psbt_bytes, psbt_len)
+                                        : read_file_to_buffer(filename, psbt_bytes, psbt_len);
     if (bytes_read != psbt_len) {
         free(psbt_bytes);
         await_error("PSBT file read failed");
         return false;
     }
-    if (!deserialise_psbt(psbt_bytes, psbt_len, &psbt) || !psbt) {
+    if ((ctx->sdcard && memcmp(psbt_bytes, "psbt\xff", 5))
+        || !deserialise_psbt(psbt_bytes, psbt_len, &psbt) || !psbt) {
         // Failed ...
         // Try to interpret as base64 text file
 
@@ -816,7 +988,16 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
 
         size_t written = 0;
         char* const psbt64 = (char*)psbt_bytes;
-        psbt_bytes = JADE_MALLOC_PREFER_SPIRAM(psbt_len); // sufficient
+        if (ctx->sdcard && !psbt_len) {
+            await_error("Invalid PSBT file");
+            goto cleanup;
+        }
+        psbt_bytes = ctx->sdcard ? malloc(psbt_len) : JADE_MALLOC_PREFER_SPIRAM(psbt_len); // sufficient
+        if (!psbt_bytes) {
+            free(psbt64);
+            await_error("Not enough memory");
+            goto cleanup;
+        }
         const int wret = wally_base64_n_to_bytes(psbt64, psbt_len, 0, psbt_bytes, psbt_len, &written);
         free(psbt64);
 
@@ -828,7 +1009,8 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
         b64 = true;
 
         // Deserialise bytes
-        if (!deserialise_psbt(psbt_bytes, psbt_len, &psbt) || !psbt) {
+        if ((ctx->sdcard && (psbt_len < 5 || memcmp(psbt_bytes, "psbt\xff", 5)))
+            || !deserialise_psbt(psbt_bytes, psbt_len, &psbt) || !psbt) {
             await_error("Failed to load PSBT");
             goto cleanup;
         }
@@ -839,7 +1021,19 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
     psbt_bytes = NULL;
     psbt_len = 0;
 
-    // Sign PSBT
+    // Sign PSBT through the existing Jade engine. The SD feature is Bitcoin-only.
+    size_t signatures_before = 0;
+    if (ctx->sdcard) {
+        size_t is_elements = 0;
+        if (!keychain_get() || wally_psbt_is_elements(psbt, &is_elements) != WALLY_OK || is_elements) {
+            await_error("Bitcoin PSBT required");
+            goto cleanup;
+        }
+        if (!s3pro_sd_signature_count(psbt, &signatures_before)) {
+            await_error("Cannot inspect PSBT");
+            goto cleanup;
+        }
+    }
     const char* errmsg = NULL;
     const network_t network_id = network_from_psbt_type(psbt);
 
@@ -852,16 +1046,33 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
         goto cleanup;
     }
 
+    if (ctx->sdcard) {
+        size_t signatures_after = 0;
+        if (!s3pro_sd_signature_count(psbt, &signatures_after) || signatures_after <= signatures_before) {
+            await_error_2("No new signatures", "Nothing exported");
+            goto cleanup;
+        }
+    }
+
     // Write to file
     // Create a new file if name not too long.  If new name would be too long, overwrite existing file.
     char output_filename[MAX_FILENAME_SIZE];
     if (filename_len - strlen(PSBT_SUFFIX) + strlen(SIGNED_PSBT_SUFFIX) + 1 > MAX_FILENAME_SIZE) {
+        if (ctx->sdcard) {
+            await_error_2("Filename too long", "Rename file on computer");
+            goto cleanup;
+        }
         await_error_3("Warning: Long filename", "Overwriting existing", "psbt file");
         strcpy(output_filename, filename);
     } else {
         const int ret = snprintf(output_filename, sizeof(output_filename), "%.*s%s", filename_len - strlen(PSBT_SUFFIX),
             filename, SIGNED_PSBT_SUFFIX);
         JADE_ASSERT(ret > 0 && ret < sizeof(output_filename));
+    }
+
+    if (ctx->sdcard && file_exists(output_filename)) {
+        await_error_2("Output already exists", "Rename it on computer");
+        goto cleanup;
     }
 
     if (b64) {
@@ -872,7 +1083,7 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
             goto cleanup;
         }
         const size_t psbt64_len = strlen(psbt64);
-        const size_t written = write_buffer_to_file(output_filename, (const uint8_t*)psbt64, psbt64_len);
+        const size_t written = s3pro_storage_write_file(ctx, output_filename, (const uint8_t*)psbt64, psbt64_len);
         JADE_WALLY_VERIFY(wally_free_string(psbt64));
         if (written != psbt64_len) {
             await_error_2("Failed to", "write PSBT");
@@ -884,21 +1095,26 @@ static bool sign_usb_psbt(const usbstorage_action_context_t* ctx)
             await_error_2("Failed to", "serialise PSBT");
             goto cleanup;
         }
-        const size_t written = write_buffer_to_file(output_filename, psbt_bytes, psbt_len);
+        const size_t written = s3pro_storage_write_file(ctx, output_filename, psbt_bytes, psbt_len);
         if (written != psbt_len) {
             await_error_2("Failed to", "write PSBT");
             goto cleanup;
         }
     }
 
-    const size_t mount_point_len = strlen(USBSTORAGE_MOUNT_POINT);
+    const char* mount_point = s3pro_storage_mount_point(ctx);
+    const size_t mount_point_len = strlen(mount_point);
     JADE_ASSERT(strlen(output_filename) > mount_point_len);
-    JADE_ASSERT(!memcmp(output_filename, USBSTORAGE_MOUNT_POINT, mount_point_len));
-    await_error_2("PSBT file saved:", output_filename + mount_point_len + 1);
+    JADE_ASSERT(!memcmp(output_filename, mount_point, mount_point_len));
+    if (!ctx->sdcard) {
+        await_error_2("PSBT file saved:", output_filename + mount_point_len + 1);
+    }
     retval = true;
 
 cleanup:
-    JADE_WALLY_VERIFY(wally_psbt_free(psbt));
+    if (psbt) {
+        JADE_WALLY_VERIFY(wally_psbt_free(psbt));
+    }
     free(psbt_bytes);
 
     return retval;
@@ -915,9 +1131,10 @@ void usbstorage_sign_psbt(const char* extra_path)
     handle_usbstorage_action("Sign PSBT", sign_usb_psbt, &ctx, is_async);
 }
 
-static gui_activity_t* make_export_xpub_prompt_activity(void)
+static gui_activity_t* make_export_xpub_prompt_activity(const bool sdcard)
 {
     const char* message[] = { "Save wallet Xpub to", "connected storage?" };
+    const char* sd_message[] = { "Export singlesig Xpub", "to microSD?", "This reveals account", "addresses to readers." };
 
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_EXPORT_XPUB_BACK },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
@@ -930,7 +1147,8 @@ static gui_activity_t* make_export_xpub_prompt_activity(void)
             .font = GUI_DEFAULT_FONT,
             .ev_id = BTN_SETTINGS_USBSTORAGE_EXPORT_XPUB_ACTION,
             .borders = GUI_BORDER_TOPLEFT } };
-    return make_show_message_activity(message, 2, "Export Xpub", hdrbtns, 2, ftrbtns, 2);
+    return make_show_message_activity(sdcard ? sd_message : message, sdcard ? 4 : 2,
+        "Export Xpub", hdrbtns, 2, ftrbtns, 2);
 }
 
 static bool export_usb_xpub_fn(const usbstorage_action_context_t* ctx)
@@ -938,7 +1156,7 @@ static bool export_usb_xpub_fn(const usbstorage_action_context_t* ctx)
     uint32_t qr_flags = storage_get_qr_flags();
     qr_flags &= ~QR_XPUB_MULTISIG; // Disallow multisig
 
-    gui_activity_t* act = make_export_xpub_prompt_activity();
+    gui_activity_t* act = make_export_xpub_prompt_activity(ctx->sdcard);
     gui_set_current_activity(act);
 
     while (true) {
@@ -951,7 +1169,7 @@ static bool export_usb_xpub_fn(const usbstorage_action_context_t* ctx)
         } else if (ev_id == BTN_SETTINGS_USBSTORAGE_EXPORT_XPUB_ACTION) {
             break; // Fall through to perform the export
         } else if (ev_id == BTN_SETTINGS_EXPORT_XPUB_BACK) {
-            return true;
+            return !ctx->sdcard;
         } else if (ev_id != BTN_EVENT_TIMEOUT) {
             return false;
         }
@@ -1053,15 +1271,23 @@ static bool export_usb_xpub_fn(const usbstorage_action_context_t* ctx)
     descriptor[descriptor_len] = '\0';
     JADE_WALLY_VERIFY(wally_descriptor_free(d));
 
-    const size_t written
-        = write_buffer_to_file(USBSTORAGE_MOUNT_POINT "/jade-xpub.txt", (const uint8_t*)descriptor, descriptor_len);
+    char output_filename[MAX_FILENAME_SIZE];
+    const int output_len = snprintf(output_filename, sizeof(output_filename), "%s/jade-xpub.txt", s3pro_storage_mount_point(ctx));
+    JADE_ASSERT(output_len > 0 && output_len < sizeof(output_filename));
+    if (ctx->sdcard && file_exists(output_filename)) {
+        await_error_2("jade-xpub.txt exists", "Rename it on computer");
+        return false;
+    }
+    const size_t written = s3pro_storage_write_file(ctx, output_filename, (const uint8_t*)descriptor, descriptor_len);
 
     if (written != descriptor_len) {
         await_error_2("Failed to save", "xpub file");
         return false;
     }
 
-    await_message_2("xpub saved to", "jade-xpub.txt");
+    if (!ctx->sdcard) {
+        await_message_2("xpub saved to", "jade-xpub.txt");
+    }
     return true;
 }
 
@@ -1071,5 +1297,290 @@ void usbstorage_export_xpub(const char* extra_path)
     usbstorage_action_context_t ctx = { .extra_path = NULL, .ctx = NULL };
     handle_usbstorage_action("Export Xpub", export_usb_xpub_fn, &ctx, is_async);
 }
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+// The LilyGO schematic assigns SD_CS to GPIO14 and shares SPI2 with the LCD.
+// Only this board's explicit storage menu is permitted to use the slot.
+#define S3PRO_SD_CS GPIO_NUM_14
+#define S3PRO_SD_FREQ_KHZ 10000
+
+static bool s3pro_sd_prepared;
+static int s3pro_sd_serial;
+
+static void s3pro_sd_idle_cs(void)
+{
+    // Keep an unmounted card deselected while the screen carries SPI traffic.
+    ESP_ERROR_CHECK(gpio_set_level(S3PRO_SD_CS, 1));
+    ESP_ERROR_CHECK(gpio_set_direction(S3PRO_SD_CS, GPIO_MODE_OUTPUT));
+}
+
+static sdspi_device_config_t s3pro_sd_slot(void)
+{
+    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot.host_id = CONFIG_DISPLAY_SPI_HOST;
+    slot.gpio_cs = S3PRO_SD_CS;
+    return slot;
+}
+
+static sdmmc_host_t s3pro_sd_host(void)
+{
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = CONFIG_DISPLAY_SPI_HOST;
+    // Moderate frequency for a shared bus. LCD retains its existing clock.
+    host.max_freq_khz = S3PRO_SD_FREQ_KHZ;
+    return host;
+}
+
+void s3pro_sd_prepare(void)
+{
+    // Before LCD IO creation: drive both chip-selects high. Only negotiate
+    // the card's transport mode, not its partition table or filesystem.
+    ESP_ERROR_CHECK(gpio_set_level(CONFIG_DISPLAY_PIN_CS, 1));
+    ESP_ERROR_CHECK(gpio_set_direction(CONFIG_DISPLAY_PIN_CS, GPIO_MODE_OUTPUT));
+    s3pro_sd_idle_cs();
+
+    s3pro_sd_prepared = false;
+    sdspi_device_config_t slot = s3pro_sd_slot();
+    sdmmc_host_t host = s3pro_sd_host();
+    sdspi_dev_handle_t handle;
+    if (sdspi_host_init() != ESP_OK || sdspi_host_init_device(&slot, &handle) != ESP_OK) {
+        s3pro_sd_idle_cs();
+        return;
+    }
+    host.slot = handle;
+    sdmmc_card_t* card = calloc(1, sizeof(*card));
+    if (card && sdmmc_card_init(&host, card) == ESP_OK && card->is_mem && !card->is_sdio && !card->is_mmc) {
+        s3pro_sd_prepared = true;
+        s3pro_sd_serial = card->cid.serial;
+    }
+    free(card);
+
+    if (sdspi_host_remove_device(handle) != ESP_OK) {
+        s3pro_sd_prepared = false;
+    }
+    s3pro_sd_idle_cs();
+}
+
+static sdmmc_card_t* s3pro_sd_mount(void)
+{
+    if (!s3pro_sd_prepared) {
+        await_error_3("No card prepared.", "Insert FAT32 card", "before powering on.");
+        return NULL;
+    }
+
+    display_processing_message_activity();
+    sdmmc_card_t* card = NULL;
+    const sdmmc_host_t host = s3pro_sd_host();
+    const sdspi_device_config_t slot = s3pro_sd_slot();
+    const esp_vfs_fat_mount_config_t config = {
+        .format_if_mount_failed = false, // Never format an untrusted card.
+        .max_files = 2,
+        .allocation_unit_size = 0,
+    };
+    const esp_err_t err = esp_vfs_fat_sdspi_mount(S3PRO_SD_MOUNT_POINT, &host, &slot, &config, &card);
+    if (err != ESP_OK || !card) {
+        s3pro_sd_idle_cs();
+        s3pro_sd_prepared = false;
+        await_error_3("Cannot mount card.", "Use FAT32 and", "restart with card.");
+        return NULL;
+    }
+    // This is a consistency check, not an authentication mechanism.
+    if (!card->is_mem || card->is_sdio || card->is_mmc || card->cid.serial != s3pro_sd_serial) {
+        const esp_err_t unmount_err = esp_vfs_fat_sdcard_unmount(S3PRO_SD_MOUNT_POINT, card);
+        if (unmount_err != ESP_OK) {
+            JADE_LOGW("microSD unmount failed");
+        }
+        s3pro_sd_idle_cs();
+        s3pro_sd_prepared = false;
+        await_error_2("Card changed", "Restart with card");
+        return NULL;
+    }
+    return card;
+}
+
+static bool s3pro_sd_unmount(sdmmc_card_t* card)
+{
+    const esp_err_t err = esp_vfs_fat_sdcard_unmount(S3PRO_SD_MOUNT_POINT, card);
+    // Do not free the SPI bus: it belongs to the display.
+    s3pro_sd_idle_cs();
+    if (err != ESP_OK) {
+        s3pro_sd_prepared = false;
+        await_error_2("Card unmount failed", "Power off device");
+        return false;
+    }
+    return true;
+}
+
+// Export only a standard BIP48 sorted multisig registration. The variable
+// receive/change paths match the usual Jade signing path convention.
+// Never export a blinding key, private key, or guess a non-standard path.
+static bool s3pro_build_multisig_descriptor(const multisig_data_t* data, const signer_t* signers,
+    size_t count, char* output, size_t capacity, network_t* network)
+{
+    const bool wrapped = data->variant == MULTI_P2WSH_P2SH;
+    if ((!wrapped && data->variant != MULTI_P2WSH) || !data->sorted || data->master_blinding_key_len
+        || count != data->num_xpubs || count < 2 || count > MAX_ALLOWED_SIGNERS
+        || !data->threshold || data->threshold > count) {
+        return false;
+    }
+
+    int n = snprintf(output, capacity, "%swsh(sortedmulti(%u", wrapped ? "sh(" : "", (unsigned)data->threshold);
+    if (n < 0 || (size_t)n >= capacity) {
+        return false;
+    }
+    size_t used = (size_t)n;
+    *network = NETWORK_NONE;
+    for (size_t i = 0; i < count; ++i) {
+        const signer_t* signer = signers + i;
+        if (signer->path_is_string || signer->path_len || signer->derivation_len != 4
+            || signer->derivation[0] != 0x80000030u
+            || (signer->derivation[1] != 0x80000000u && signer->derivation[1] != 0x80000001u)
+            || !(signer->derivation[2] & 0x80000000u)
+            || signer->derivation[3] != (wrapped ? 0x80000001u : 0x80000002u)
+            || signer->xpub_len < 5 || signer->xpub_len >= sizeof(signer->xpub)
+            || strnlen(signer->xpub, sizeof(signer->xpub)) != signer->xpub_len) {
+            return false;
+        }
+        const network_t net = signer->derivation[1] == 0x80000000u ? NETWORK_BITCOIN : NETWORK_BITCOIN_TESTNET;
+        if ((*network != NETWORK_NONE && *network != net)
+            || strncmp(signer->xpub, net == NETWORK_BITCOIN ? "xpub" : "tpub", 4)
+            || strspn(signer->xpub, "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+                != signer->xpub_len) {
+            return false;
+        }
+        *network = net;
+        char path[64];
+        if (!wallet_bip32_path_as_str(signer->derivation, signer->derivation_len, path, sizeof(path), true)) {
+            return false;
+        }
+        n = snprintf(output + used, capacity - used, ",[%02x%02x%02x%02x/%s]%s/<0;1>/*",
+            (unsigned)signer->fingerprint[0], (unsigned)signer->fingerprint[1],
+            (unsigned)signer->fingerprint[2], (unsigned)signer->fingerprint[3], path, signer->xpub);
+        if (n < 0 || (size_t)n >= capacity - used) {
+            return false;
+        }
+        used += (size_t)n;
+    }
+    n = snprintf(output + used, capacity - used, "%s", wrapped ? ")))" : "))");
+    return n >= 0 && (size_t)n < capacity - used;
+}
+
+void s3pro_sd_export_multisig(const char* wallet_name)
+{
+    if (!keychain_get()) {
+        await_error("Unlock wallet first");
+        return;
+    }
+    const size_t capacity = 4096;
+    char* output = malloc(capacity);
+    signer_t* signers = calloc(MAX_ALLOWED_SIGNERS, sizeof(*signers));
+    multisig_data_t* data = calloc(1, sizeof(*data));
+    struct wally_descriptor* d = NULL;
+    const char* errmsg = NULL;
+    size_t count = 0;
+    network_t network = NETWORK_NONE;
+    bool valid = output && signers && data
+        && multisig_load_from_storage(wallet_name, data, signers, MAX_ALLOWED_SIGNERS, &count, &errmsg)
+        && s3pro_build_multisig_descriptor(data, signers, count, output, capacity, &network);
+    // The record may have contained a Liquid blinding key even if we reject it.
+    if (data) {
+        wally_bzero(data, sizeof(*data));
+    }
+    free(data);
+    free(signers);
+    const network_type_t restriction = keychain_get_network_type_restriction();
+    valid = valid && (restriction == NETWORK_TYPE_NONE || restriction == network_to_type(network));
+    if (valid) {
+        const uint32_t flags = 16 << WALLY_MINISCRIPT_DEPTH_SHIFT;
+        valid = wally_descriptor_parse(output, NULL, network, flags, &d) == WALLY_OK
+            && d && d->src && d->src_len < capacity;
+    }
+    if (valid) {
+        // Match Jade's native xpub descriptor exporter: use the parser's
+        // checksummed source, not a separately implemented checksum.
+        memcpy(output, d->src, d->src_len);
+        output[d->src_len] = '\0';
+        const char* checksum = strrchr(output, '#');
+        valid = checksum && strlen(checksum) == 9 && strstr(output, "/<0;1>/*");
+    }
+    if (d) {
+        JADE_WALLY_VERIFY(wally_descriptor_free(d));
+    }
+    if (!valid) {
+        free(output);
+        await_error_3("Descriptor unavailable", "Standard sorted BIP48", "Bitcoin wallets only");
+        return;
+    }
+    const char* message[] = { "Watch-only wallet data", "File reveals wallet addresses", "Export to microSD?" };
+    if (!await_continueback_activity("Export Descriptor", message, 3, false, NULL) || !keychain_get()) {
+        free(output);
+        return;
+    }
+
+    sdmmc_card_t* card = s3pro_sd_mount();
+    if (!card) {
+        free(output);
+        return;
+    }
+    const char* filename = S3PRO_SD_MOUNT_POINT "/jade-multisig.txt";
+    const size_t len = strlen(output);
+    const bool saved = s3pro_sd_write_new(filename, (const uint8_t*)output, len) == len;
+    free(output);
+    if (s3pro_sd_unmount(card)) {
+        if (saved) {
+            await_message_3("Descriptor saved", "jade-multisig.txt", "Verify in wallet app");
+        } else {
+            await_error_2("Export failed or exists", "Rename file on computer");
+        }
+    }
+}
+
+static void s3pro_sd_run(usbstorage_action_fn_t action, const bool sign)
+{
+    if (!keychain_get()) {
+        await_error("Unlock wallet first");
+        return;
+    }
+    // No serial stop, USB host, OTG, radio toggle, or pinserver calls.
+    // The existing signing engine still performs all user confirmations.
+    sdmmc_card_t* card = s3pro_sd_mount();
+    if (!card) {
+        return;
+    }
+    const usbstorage_action_context_t ctx = { .extra_path = NULL, .sdcard = true };
+    const bool success = action(&ctx);
+    if (s3pro_sd_unmount(card) && success) {
+        if (sign) {
+            await_message_3("PSBT saved", "Look for _signed.psbt", "Power off to remove.");
+        } else {
+            await_message_3("Xpub saved", "jade-xpub.txt", "Power off to remove.");
+        }
+    }
+}
+
+void s3pro_sd_sign_psbt(void)
+{
+    s3pro_sd_run(sign_usb_psbt, true);
+}
+
+void s3pro_sd_export_xpub(void)
+{
+    s3pro_sd_run(export_usb_xpub_fn, false);
+}
+
+void s3pro_sd_card_info(void)
+{
+    sdmmc_card_t* card = s3pro_sd_mount();
+    if (!card) {
+        return;
+    }
+    char capacity[32];
+    const unsigned long mib = (unsigned long)(((uint64_t)card->csd.capacity * card->csd.sector_size) / (1024 * 1024));
+    snprintf(capacity, sizeof(capacity), "Capacity: %lu MiB", mib);
+    if (s3pro_sd_unmount(card)) {
+        await_message_3("microSD ready", capacity, "Power off to remove.");
+    }
+}
+#endif // CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
 
 #endif // AMALGAMATED_BUILD
