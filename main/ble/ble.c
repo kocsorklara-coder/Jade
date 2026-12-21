@@ -3,6 +3,9 @@
 #ifdef CONFIG_BT_ENABLED
 #include "../button_events.h"
 #include "../gui.h"
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#include "../idletimer.h"
+#endif
 #include "../jade_assert.h"
 #include "../jade_tasks.h"
 #include "../jade_wally_verify.h"
@@ -10,6 +13,9 @@
 #include "../random.h"
 #include "../storage.h"
 #include "../utils/malloc_ext.h"
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#include "../utils/event.h"
+#endif
 #include "../utils/wally_ext.h"
 #include "../wire.h"
 #include <ctype.h>
@@ -741,6 +747,15 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
             pkey.action = event->passkey.params.action;
             JADE_LOGI("Passkey on device's display: %ld", event->passkey.params.numcmp);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            // Stealth mode never presents a pairing dialog, including if
+            // this event was already queued before BLE shutdown.
+            if (gui_twatch_stealth_gate_active()) {
+                pkey.numcmp_accept = 0;
+                (void)ble_sm_inject_io(event->passkey.conn_handle, &pkey);
+                return 0;
+            }
+#endif
             // Display passkey on Jade GUI and get confirm/deny response - assume deny after timeout
             gui_activity_t* const prior_activity = gui_current_activity();
             gui_activity_t* const act = make_ble_confirmation_activity(event->passkey.params.numcmp);
@@ -748,7 +763,30 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
             JADE_LOGI("Showing BLE confirm screen");
             gui_set_current_activity(act);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            (void)idletimer_register_activity(true);
+            int32_t ev_id = BTN_EVENT_TIMEOUT;
+            wait_event_data_t* const data = gui_activity_make_wait_event_data(act);
+            JADE_ASSERT(data);
+            gui_activity_register_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, data);
+            // Do not repeatedly allocate wait states. This preserves the
+            // original indefinite wait in normal wallet mode, but stopping
+            // BLE for stealth can always finish even during a pairing race.
+            while (!gui_twatch_stealth_gate_active() && ble_is_enabled) {
+                const esp_err_t wait = sync_wait_event(data, NULL, &ev_id, NULL, pdMS_TO_TICKS(100));
+                if (wait != ESP_NO_EVENT) {
+                    if (wait != ESP_OK) {
+                        ev_id = BTN_EVENT_TIMEOUT;
+                    }
+                    break;
+                }
+            }
+            if (gui_twatch_stealth_gate_active() || !ble_is_enabled) {
+                ev_id = BTN_EVENT_TIMEOUT;
+            }
+#else
             const int32_t ev_id = gui_activity_wait_button(act, BTN_BLE_CONFIRM);
+#endif
             if (ev_id == BTN_BLE_CONFIRM) {
                 // Confirmed
                 JADE_LOGI("User pressed confirm");
