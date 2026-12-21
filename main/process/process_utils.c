@@ -4,6 +4,9 @@
 #include "../jade_assert.h"
 #include "../jade_wally_verify.h"
 #include "../keychain.h"
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#include "../power.h"
+#endif
 #include "../multisig.h"
 #include "../rsa.h"
 #include "../ui.h"
@@ -100,6 +103,11 @@ int params_set_epoch_time(CborValue* params, const char** errmsg)
         return CBOR_RPC_INTERNAL_ERROR;
     }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    // The existing set_epoch/auth_user path is the sole RTC synchronization source.
+    // An optional RTC failure never changes the original RPC result.
+    (void)twatch_rtc_sync_epoch(epoch);
+#endif
     // Return no-error
     return 0;
 }

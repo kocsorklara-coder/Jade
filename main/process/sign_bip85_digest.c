@@ -137,7 +137,11 @@ void sign_bip85_digests_process(void* process_ptr)
     JADE_ASSERT(ret > 0 && ret < sizeof(buf3));
 
     const char* message[] = { buf1, buf2, buf3 };
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    if (!await_yesno_activity_critical("BIPI85 RSA Signing", message, 3, true, "blkstrm.com/bip85rsa")) {
+#else
     if (!await_yesno_activity("BIPI85 RSA Signing", message, 3, true, "blkstrm.com/bip85rsa")) {
+#endif
         JADE_LOGW("User declined to sign digests with BIP85 key");
         jade_process_reject_message(process, CBOR_RPC_USER_CANCELLED, "User declined to sign digests");
         goto cleanup;

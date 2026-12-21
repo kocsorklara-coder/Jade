@@ -4,6 +4,7 @@
 #include "../descriptor.h"
 #include "../display.h"
 #include "../input.h"
+#include "../idletimer.h"
 #include "../jade_assert.h"
 #include "../jade_wally_verify.h"
 #include "../keychain.h"
@@ -30,6 +31,15 @@
 #endif
 #include <esp_app_desc.h>
 #include <esp_system.h>
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#include <esp_efuse.h>
+#include <esp_efuse_table.h>
+#include <esp_secure_boot.h>
+#include <esp_flash_encrypt.h>
+#include <esp_heap_caps.h>
+#include <esp_chip_info.h>
+#include <esp_psram.h>
+#endif
 #ifdef CONFIG_HEAP_TRACING
 #include <esp_heap_trace.h>
 #endif
@@ -58,6 +68,15 @@ static jade_msg_source_t initialisation_source = SOURCE_NONE;
 static jade_msg_source_t internal_relogin_source = SOURCE_NONE;
 static bool tolerate_usb_disconnection = false;
 static bool show_connect_screen = false;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+static bool show_watch_screen = false;
+static twatch_face_nodes_t watch_face;
+static uint8_t watch_face_prefs;
+static TickType_t watch_power_tick, watch_refresh_tick;
+static bool watch_power_sampled, watch_refreshed;
+static bool watch_crown_confirmed;
+static char watch_last_time[16], watch_last_date[32], watch_last_power[8], watch_last_battery[2];
+#endif
 
 // The dynamic home screen menu
 #define HOME_SCREEN_TYPE_UNINIT 0
@@ -78,7 +97,7 @@ typedef struct {
 } home_menu_item_t;
 
 // Menus for the HOME_SCREEN_TYPE_XXX values above
-#ifdef CONFIG_HAS_CAMERA
+#if defined(CONFIG_HAS_CAMERA) || defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
 #define NUM_HOME_SCREEN_MENU_ENTRIES 3
 #else
 #define NUM_HOME_SCREEN_MENU_ENTRIES 2
@@ -90,21 +109,33 @@ static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_H
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "Scan SeedQR", .btn_id = BTN_SCAN_SEEDQR },
 #endif
-        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
+        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        , { .symbol = "M", .text = "Watch Mode", .btn_id = BTN_TWATCH_WATCH }
+#endif
+    },
 
     // Initialised/Locked
     { { .symbol = "5", .text = "Ready", .btn_id = BTN_CONNECT },
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "QR Mode", .btn_id = BTN_QR_MODE },
 #endif
-        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
+        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        , { .symbol = "M", .text = "Watch Mode", .btn_id = BTN_TWATCH_WATCH }
+#endif
+    },
 
     // Active/Unlocked/Ready
     { { .symbol = "4", .text = "Session", .btn_id = BTN_SESSION },
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "Scan QR", .btn_id = BTN_SCAN_QR },
 #endif
-        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } }
+        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        , { .symbol = "M", .text = "Lock & Watch", .btn_id = BTN_TWATCH_LOCK_WATCH }
+#endif
+    }
 };
 
 // The device name and running firmware info, loaded at startup
@@ -186,6 +217,9 @@ gui_activity_t* make_locked_settings_activity(void);
 gui_activity_t* make_unlocked_settings_activity(void);
 
 gui_activity_t* make_wallet_settings_activity(void);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+gui_activity_t* make_twatch_uninitialised_device_settings_activity(void);
+#endif
 gui_activity_t* make_device_settings_activity(void);
 gui_activity_t* make_usbstorage_settings_activity(bool unlocked);
 gui_activity_t* make_authentication_activity(bool initialised_and_pin_unlocked);
@@ -223,7 +257,7 @@ bool select_registered_wallet(const char multisig_names[][NVS_KEY_NAME_MAX_SIZE]
     bool* is_multisig);
 gui_activity_t* make_view_delete_wallet_activity(const char* wallet_name, bool allow_export);
 bool show_multisig_activity(const char* multisig_name, bool is_sorted, uint32_t threshold, size_t num_signers,
-    const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
+    script_variant_t variant, const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
     const uint8_t* wallet_fingerprint, size_t wallet_fingerprint_len, bool initial_confirmation, bool overwriting,
     bool is_valid);
 bool show_descriptor_activity(const char* descriptor_name, const descriptor_data_t* descriptor,
@@ -271,6 +305,12 @@ static void process_get_version_info_request(jade_process_t* process)
 static void enable_connection_interfaces(const jade_msg_source_t source)
 {
     JADE_LOGD("enable_connection_interfaces(%u)", source);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (show_watch_screen) {
+        ble_stop();
+        return;
+    }
+#endif
 
     if (source == SOURCE_SERIAL || (source == SOURCE_NONE && internal_relogin_source == SOURCE_SERIAL)) {
         // serial_start();
@@ -325,7 +365,11 @@ static void update_home_screen(gui_view_node_t* status_light, gui_view_node_t* s
     } else if (home_screen_type == HOME_SCREEN_TYPE_LOCKED) {
         gui_set_color(status_light, TFT_LIGHTGREY);
         gui_update_text(status_light, "J"); // Filled circle
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        gui_update_text(status_text, "Locked");
+#else
         gui_update_text(status_text, "Initialized");
+#endif
         gui_update_text(label, running_app_info.version);
     } else if (home_screen_type == HOME_SCREEN_TYPE_UNINIT) {
         gui_set_color(status_light, GUI_BLOCKSTREAM_BUTTONBORDER_GREY);
@@ -346,7 +390,10 @@ static const home_menu_item_t* get_selected_home_screen_menu_item(const home_men
 
     const home_menu_item_t* const menu_item = &home_menu_items[home_screen_type][home_screen_menu_item];
     if (next_item) {
-        const uint8_t next_index = (home_screen_menu_item + 1) % nbtns;
+        uint8_t next_index = home_screen_menu_item;
+        do {
+            next_index = (next_index + 1) % nbtns;
+        } while (!home_menu_items[home_screen_type][next_index].text);
         *next_item = &home_menu_items[home_screen_type][next_index];
     }
     return menu_item;
@@ -478,6 +525,14 @@ static void dispatch_message(jade_process_t* process)
 
     JADE_LOGD("dashboard dispatching message method='%.*s'", method_len, method);
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    // Deliberately unreachable wallet while disguised. No host message may
+    // summon a PIN, pairing/attestation workflow, or OTA approval on this face.
+    if (show_watch_screen && !IS_METHOD("get_version_info") && !IS_METHOD("set_epoch")) {
+        jade_process_reject_message(process, CBOR_RPC_HW_LOCKED, "Watch mode: press the crown to open the wallet");
+        return;
+    }
+#endif
     // Methods available before user is authorised
     if (IS_METHOD("get_version_info")) {
         JADE_LOGD("Received request for version");
@@ -949,10 +1004,12 @@ static void handle_ble(void)
     gui_view_node_t* ble_status_item = NULL;
     gui_activity_t* const act = make_ble_activity(&ble_status_item);
     update_ble_status_item(ble_status_item, enabled);
+    gui_twatch_home_enable(act);
     gui_set_current_activity(act);
 
     gui_view_node_t* status_textbox = NULL;
-    gui_activity_t* const act_status = make_carousel_activity("Bluetooth Status", NULL, &status_textbox);
+    gui_activity_t* const act_status = make_settings_carousel_activity("Bluetooth Status", NULL, &status_textbox);
+    gui_twatch_home_enable(act_status);
     update_ble_carousel_label(status_textbox, enabled);
 
     while (true) {
@@ -960,11 +1017,24 @@ static void handle_ble(void)
         gui_set_current_activity(act);
 
         int32_t ev_id = gui_activity_wait_button(act, BTN_BLE_EXIT);
+        if (gui_twatch_home_pending()) {
+            return;
+        }
         if (ev_id == BTN_BLE_STATUS) {
+            const bool original_enabled = enabled;
+            bool cancelled = false;
             gui_set_current_activity(act_status);
             while (true) {
                 update_ble_carousel_label(status_textbox, enabled);
                 if (gui_activity_wait_event(act_status, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+                    if (gui_twatch_home_pending()) {
+                        return;
+                    }
+                    if (ev_id == GUI_TWATCH_BACK_EVENT) {
+                        enabled = original_enabled;
+                        cancelled = true;
+                        break;
+                    }
                     if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
                         enabled = !enabled; // Just toggle label at this point
                     } else if (ev_id == gui_get_click_event()) {
@@ -974,6 +1044,9 @@ static void handle_ble(void)
                 }
             }
 
+            if (cancelled) {
+                continue;
+            }
             // Start/stop BLE and persist pref/flags
             if (enabled) {
                 if (!ble_enabled()) {
@@ -1098,13 +1171,14 @@ static void handle_registered_wallets(void)
     char* blinding_key = NULL;
 
     done = false;
-    while (!done) {
+    while (!done && !gui_twatch_home_pending()) {
         // View/export/delete wallet
         int32_t ev_id;
         gui_activity_t* const act_wallet = make_view_delete_wallet_activity(wallet_name, is_multisig);
+        gui_twatch_home_enable(act_wallet);
         gui_set_current_activity_ex(act_wallet, true);
         if (gui_activity_wait_event(act_wallet, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-            if (ev_id == BTN_BACK) {
+            if (ev_id == BTN_BACK || gui_twatch_home_pending()) {
                 done = true;
                 continue;
             }
@@ -1188,7 +1262,8 @@ static void handle_registered_wallets(void)
                     const bool initial_confirmation = false;
                     const bool overwriting = false;
                     if (!show_multisig_activity(wallet_name, multisig_data.sorted, multisig_data.threshold,
-                            multisig_data.num_xpubs, signer_details, num_signer_details, master_blinding_key_hex,
+                            multisig_data.num_xpubs, is_valid ? multisig_data.variant : GREEN,
+                            signer_details, num_signer_details, master_blinding_key_hex,
                             fingerprint, sizeof(fingerprint), initial_confirmation, overwriting, is_valid)) {
                         // Delete record ?
                         done = offer_delete_registered_wallet(wallet_name, is_multisig);
@@ -1314,10 +1389,14 @@ static void handle_wallet_erase_pin(void)
         } else {
             act = act_info;
         }
+        gui_twatch_home_enable(act);
         gui_set_current_activity(act);
 
         int32_t ev_id;
         if (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+            if (gui_twatch_home_pending()) {
+                return;
+            }
             if (ev_id == BTN_WALLET_ERASE_PIN_SET) {
                 // User opted to set a new wallet-erasing PIN
                 set_wallet_erase_pin();
@@ -1363,14 +1442,17 @@ static void handle_passphrase_prefs()
     gui_activity_t* const act = make_bip39_passphrase_prefs_activity(&frequency_item, &method_item);
     update_menu_item(frequency_item, "Frequency", passphrase_frequency_desc_from_flags(freq, menu_freq_shortname));
     update_menu_item(method_item, "Method", passphrase_method_desc_from_flags(type));
+    gui_twatch_home_enable(act);
     gui_set_current_activity(act);
 
     gui_view_node_t* frequency_textbox = NULL;
-    gui_activity_t* const act_freq = make_carousel_activity("Frequency", NULL, &frequency_textbox);
+    gui_activity_t* const act_freq = make_settings_carousel_activity("Frequency", NULL, &frequency_textbox);
+    gui_twatch_home_enable(act_freq);
     gui_update_text(frequency_textbox, passphrase_frequency_desc_from_flags(freq, carousel_freq_shortname));
 
     gui_view_node_t* method_textbox = NULL;
-    gui_activity_t* const act_method = make_carousel_activity("Method", NULL, &method_textbox);
+    gui_activity_t* const act_method = make_settings_carousel_activity("Method", NULL, &method_textbox);
+    gui_twatch_home_enable(act_method);
     gui_update_text(method_textbox, passphrase_method_desc_from_flags(type));
 
     while (true) {
@@ -1378,12 +1460,23 @@ static void handle_passphrase_prefs()
         gui_set_current_activity(act);
 
         int32_t ev_id = gui_activity_wait_button(act, BTN_PASSPHRASE_EXIT);
+        if (gui_twatch_home_pending()) {
+            return;
+        }
         if (ev_id == BTN_PASSPHRASE_FREQUENCY) {
             // Never -> Once -> Always -> Once ...
+            const passphrase_freq_t original_freq = freq;
             gui_set_current_activity(act_freq);
             while (true) {
                 gui_update_text(frequency_textbox, passphrase_frequency_desc_from_flags(freq, carousel_freq_shortname));
                 if (gui_activity_wait_event(act_freq, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+                    if (gui_twatch_home_pending()) {
+                        return;
+                    }
+                    if (ev_id == GUI_TWATCH_BACK_EVENT) {
+                        freq = original_freq;
+                        break;
+                    }
                     if (ev_id == GUI_WHEEL_LEFT_EVENT) {
                         freq = (freq == PASSPHRASE_NEVER  ? PASSPHRASE_ALWAYS
                                 : freq == PASSPHRASE_ONCE ? PASSPHRASE_NEVER
@@ -1401,10 +1494,18 @@ static void handle_passphrase_prefs()
             update_menu_item(
                 frequency_item, "Frequency", passphrase_frequency_desc_from_flags(freq, menu_freq_shortname));
         } else if (ev_id == BTN_PASSPHRASE_METHOD) {
+            const passphrase_type_t original_type = type;
             gui_set_current_activity(act_method);
             while (true) {
                 gui_update_text(method_textbox, passphrase_method_desc_from_flags(type));
                 if (gui_activity_wait_event(act_method, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+                    if (gui_twatch_home_pending()) {
+                        return;
+                    }
+                    if (ev_id == GUI_TWATCH_BACK_EVENT) {
+                        type = original_type;
+                        break;
+                    }
                     if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
                         type = (type == PASSPHRASE_FREETEXT ? PASSPHRASE_WORDLIST : PASSPHRASE_FREETEXT);
                     } else if (ev_id == gui_get_click_event()) {
@@ -1661,8 +1762,9 @@ static void handle_view_otps(void)
 
     size_t selected = 0;
     gui_view_node_t* otpname = NULL;
-    gui_activity_t* const act = make_carousel_activity("View OTP", NULL, &otpname);
+    gui_activity_t* const act = make_settings_carousel_activity("View OTP", NULL, &otpname);
     gui_update_text(otpname, names[selected]);
+    gui_twatch_home_enable(act);
     gui_set_current_activity(act);
     int32_t ev_id;
 
@@ -1673,6 +1775,9 @@ static void handle_view_otps(void)
         gui_update_text(otpname, selected < num_otp_records ? names[selected] : "[Cancel]");
 
         if (gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+            if (gui_twatch_home_pending() || ev_id == GUI_TWATCH_BACK_EVENT) {
+                return;
+            }
             switch (ev_id) {
             case GUI_WHEEL_LEFT_EVENT:
                 selected = (selected + limit - 1) % limit;
@@ -1721,18 +1826,70 @@ static void handle_view_otps(void)
 // NOTE: Only boards listed here have brightness controls
 #if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)                                     \
     || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)                           \
-    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)                         \
+    || defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
 static void handle_screen_brightness(void)
 {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    static const char* const labels[] = { "Minimum (1/5)", "Low (2/5)", "Medium (3/5)",
+        "High (4/5)", "Maximum (5/5)", "Auto (power-aware)" };
+    const uint8_t stored = storage_get_brightness();
+    const uint8_t initial = stored >= BACKLIGHT_MIN && stored <= TWATCH_BRIGHTNESS_AUTO
+        ? stored : BACKLIGHT_MAX;
+    uint8_t level = initial;
+    while (true) {
+        if (power_backlight_on(level) != ESP_OK) {
+            (void)power_backlight_on(initial);
+            await_error("Brightness unavailable");
+            return;
+        }
+        const char* lines[] = { labels[level - BACKLIGHT_MIN],
+            level == TWATCH_BRIGHTNESS_AUTO ? "Battery and USB based" : "Manual brightness",
+            level == TWATCH_BRIGHTNESS_AUTO ? "Not a light sensor" : "Preview before saving" };
+        btn_data_t hdr[] = {
+            { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
+            { .txt = "Save", .font = GUI_DEFAULT_FONT, .ev_id = BTN_YES }
+        };
+        btn_data_t ftr[] = {
+            { .txt = "-", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_BRIGHTNESS_LOWER },
+            { .txt = "+", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_BRIGHTNESS_HIGHER }
+        };
+        gui_activity_t* const page = make_show_message_activity(lines, 3, "Brightness", hdr, 2, ftr, 2);
+        gui_twatch_scroll_labels(page->root_node);
+        // Keep the touch-based settings navigation bounded; caller rebuilds its menu.
+        gui_twatch_home_enable(page);
+        gui_set_current_activity_ex(page, true);
+        int32_t event = BTN_EVENT_TIMEOUT;
+        if (!gui_activity_wait_event(page, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)
+            || event == BTN_BACK || gui_twatch_home_pending()) {
+            (void)power_backlight_on(initial);
+            return;
+        }
+        if (event == BTN_YES) {
+            // An idle wake may have restored the stored mode while previewing.
+            if (power_backlight_on(level) != ESP_OK || (level != stored && !storage_set_brightness(level))) {
+                (void)power_backlight_on(initial);
+                await_error("Brightness not saved");
+            }
+            return;
+        }
+        if (event == BTN_TWATCH_BRIGHTNESS_LOWER && level > BACKLIGHT_MIN) {
+            --level;
+        } else if (event == BTN_TWATCH_BRIGHTNESS_HIGHER && level < TWATCH_BRIGHTNESS_AUTO) {
+            ++level;
+        }
+    }
+#else
     static const char* LABELS[] = { "Min(1)", "Low(2)", "Medium(3)", "High(4)", "Max(5)" };
+    const uint8_t max_brightness = sizeof(LABELS) / sizeof(LABELS[0]);
 
     const uint8_t initial_brightness = storage_get_brightness();
     uint8_t new_brightness = initial_brightness;
     if (new_brightness < BACKLIGHT_MIN) {
         new_brightness = BACKLIGHT_MIN;
     }
-    if (new_brightness > BACKLIGHT_MAX) {
-        new_brightness = BACKLIGHT_MAX;
+    if (new_brightness > max_brightness) {
+        new_brightness = max_brightness;
     }
 
     gui_view_node_t* item_text = NULL;
@@ -1765,7 +1922,7 @@ static void handle_screen_brightness(void)
             break;
 
         case GUI_WHEEL_RIGHT_EVENT:
-            if (new_brightness < BACKLIGHT_MAX) {
+            if (new_brightness < max_brightness) {
                 power_backlight_on(++new_brightness);
                 gui_update_text(item_text, LABELS[new_brightness - 1]);
             }
@@ -1780,6 +1937,7 @@ static void handle_screen_brightness(void)
     if (new_brightness != initial_brightness) {
         storage_set_brightness(new_brightness);
     }
+#endif // CONFIG_BOARD_TYPE_TTGO_TWATCHS3
 }
 #endif
 
@@ -1824,9 +1982,10 @@ static void handle_idle_timeout(void)
     }
 
     gui_view_node_t* item_text = NULL;
-    gui_activity_t* const act = make_carousel_activity("Idle Timeout", NULL, &item_text);
+    gui_activity_t* const act = make_settings_carousel_activity("Idle Timeout", NULL, &item_text);
     JADE_ASSERT(item_text);
     update_idle_timeout_text(item_text, new_timeout);
+    gui_twatch_home_enable(act);
     gui_set_current_activity(act);
 
     int32_t ev_id;
@@ -1834,6 +1993,9 @@ static void handle_idle_timeout(void)
     while (!done) {
         // wait for a GUI event
         gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
+        if (gui_twatch_home_pending() || ev_id == GUI_TWATCH_BACK_EVENT) {
+            return;
+        }
 
         switch (ev_id) {
         case GUI_WHEEL_LEFT_EVENT:
@@ -1870,7 +2032,13 @@ static void update_home_screen_item_highlight_color(gui_view_node_t* item)
 static void handle_display_theme(void)
 {
     static const char* THEME_NAMES[GUI_NUM_DISPLAY_THEMES]
-        = { "Jade Green", "Bitcoin Orange", "Liquid Blue", "Cypherpunk Black", "Open-Source Opal" };
+        = {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        "Professional Gold",
+#else
+        "Jade Green",
+#endif
+        "Bitcoin Orange", "Liquid Blue", "Cypherpunk Black", "Open-Source Opal" };
     JADE_ASSERT(GUI_NUM_DISPLAY_THEMES < GUI_FLAGS_THEMES_MASK);
 
     const uint8_t initial_gui_flags = storage_get_gui_flags();
@@ -1879,9 +2047,10 @@ static void handle_display_theme(void)
     uint8_t new_theme = initial_theme < GUI_NUM_DISPLAY_THEMES ? initial_theme : 0;
 
     gui_view_node_t* item_text = NULL;
-    gui_activity_t* const act = make_carousel_activity("Theme", NULL, &item_text);
+    gui_activity_t* const act = make_settings_carousel_activity("Theme", NULL, &item_text);
     JADE_ASSERT(item_text);
     gui_update_text(item_text, THEME_NAMES[new_theme]);
+    gui_twatch_home_enable(act);
     gui_set_current_activity(act);
 
     int32_t ev_id;
@@ -1889,6 +2058,10 @@ static void handle_display_theme(void)
     while (!done) {
         // wait for a GUI event
         gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
+        if (gui_twatch_home_pending() || ev_id == GUI_TWATCH_BACK_EVENT) {
+            gui_set_highlight_color(initial_theme < GUI_NUM_DISPLAY_THEMES ? initial_theme : 0);
+            return;
+        }
 
         switch (ev_id) {
         case GUI_WHEEL_LEFT_EVENT:
@@ -2006,6 +2179,209 @@ static void handle_pinserver_reset(void)
 }
 
 // Device info
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+// Read-only information pages: no eFuse writes, secrets or wallet state changes.
+static bool twatch_info_page(const char* title, const char* lines[], size_t count, bool more)
+{
+    btn_data_t hdr[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE }
+    };
+    btn_data_t footer = { .txt = more ? "Next" : "Done", .font = GUI_DEFAULT_FONT,
+        .ev_id = BTN_YES, .borders = GUI_BORDER_TOP };
+    gui_activity_t* const page = make_show_message_activity(lines, count, title, hdr, 2, &footer, 1);
+    // Read-only diagnostic pages: scroll clipped single-line labels, not signing data.
+    gui_twatch_scroll_labels(page->root_node);
+    gui_twatch_home_enable(page);
+    gui_set_current_activity_ex(page, true);
+    int32_t event;
+    while (gui_activity_wait_event(page, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)) {
+        if (event == BTN_BACK || gui_twatch_home_pending()) {
+            return false;
+        }
+        if (event == BTN_YES) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void twatch_show_security_center(void)
+{
+#if defined(CONFIG_EFUSE_VIRTUAL) || defined(CONFIG_EFUSE_VIRTUAL_KEEP_IN_FLASH)
+    const char* warning[] = { "Virtual eFuses", "Not hardware protection", "Use a production build" };
+    if (!twatch_info_page("Security Center", warning, 3, true)) {
+        return;
+    }
+#else
+    const bool sb = esp_secure_boot_enabled();
+    const esp_flash_enc_mode_t fe = esp_get_flash_encryption_mode();
+    const bool pad = esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG);
+    const bool usb = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG)
+        || esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG);
+    const char* boot_lines[] = {
+        sb ? "Secure Boot v2: ON" : "Secure Boot v2: OFF",
+        fe == ESP_FLASH_ENC_MODE_RELEASE ? "Flash enc: Release"
+            : fe == ESP_FLASH_ENC_MODE_DEVELOPMENT ? "Flash enc: Development"
+            : fe == ESP_FLASH_ENC_MODE_DISABLED ? "Flash enc: OFF" : "Flash enc: Unknown",
+        "Hardware status"
+    };
+    if (!twatch_info_page("Security Center", boot_lines, 3, true)) {
+        return;
+    }
+    const char* jtag_lines[] = {
+        pad ? "Pad JTAG: Hard disabled" : "Pad JTAG: Fuse clear",
+        usb ? "USB JTAG: Disabled" : "USB JTAG: Fuse clear",
+        "Clear does not prove access"
+    };
+    if (!twatch_info_page("Debug Ports", jtag_lines, 3, true)) {
+        return;
+    }
+    const bool rom = esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE);
+    const bool secure_dl = esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD);
+    const bool serial_dl = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG_DOWNLOAD_MODE)
+        || esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG);
+    const bool otg_dl = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_OTG_DOWNLOAD_MODE);
+    const char* rom_lines[] = {
+        rom ? "ROM: Disabled" : secure_dl ? "ROM: Secure mode" : "ROM: Unrestricted",
+        serial_dl ? "USB serial ROM: Blocked" : "USB serial ROM: Fuse clear",
+        otg_dl ? "USB OTG ROM: Fuse set" : "USB OTG ROM: Fuse clear",
+        "Global ROM lock overrides"
+    };
+    if (!twatch_info_page("ROM Download", rom_lines, 4, true)) {
+        return;
+    }
+    char fuse_version[40], app_version[40];
+    size_t secure_version = 0;
+    if (esp_efuse_read_field_cnt(ESP_EFUSE_SECURE_VERSION, &secure_version) == ESP_OK) {
+        snprintf(fuse_version, sizeof(fuse_version), "eFuse version: %u", (unsigned)secure_version);
+    } else {
+        snprintf(fuse_version, sizeof(fuse_version), "eFuse version: Unknown");
+    }
+    snprintf(app_version, sizeof(app_version), "App secure ver: %lu", (unsigned long)running_app_info.secure_version);
+    const char* versions[] = {
+#ifdef CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK
+        "Anti-rollback: Configured",
+#else
+        "Anti-rollback: Not configured",
+#endif
+        fuse_version, app_version, "Build flag + fuse readout"
+    };
+    if (!twatch_info_page("Anti-Rollback", versions, 4, true)) {
+        return;
+    }
+#endif
+    const char* policy[] = {
+#ifdef CONFIG_DISPLAY_TOUCH_DIRECT
+        "Marked critical: Hold 3s",
+        "No physical button needed",
+        "Moved or interrupted: Cancel",
+#else
+        "Direct touch not configured",
+        "Use normal navigation",
+#endif
+        "No security certification"
+    };
+    if (!twatch_info_page("Approval Policy", policy, sizeof(policy) / sizeof(policy[0]), true)) {
+        return;
+    }
+    const char* build_lines[] = {
+#ifdef CONFIG_BT_ENABLED
+        "Bluetooth: Compiled in",
+#else
+        "Bluetooth: Not compiled",
+#endif
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+        "USB CDC: Compiled in",
+#else
+        "USB CDC: Not configured",
+#endif
+#ifdef CONFIG_DEBUG_MODE
+        "Debug build: YES",
+#else
+        "Debug build: NO",
+#endif
+#ifdef CONFIG_NVS_ENCRYPTION
+        "NVS enc: Configured",
+#else
+        "NVS enc: Not configured",
+#endif
+    };
+    if (!twatch_info_page("Build Security", build_lines, 4, true)) {
+        return;
+    }
+    const char* version_lines[] = { "Running firmware version:", running_app_info.version };
+    if (!twatch_info_page("Firmware", version_lines, 2, true)) {
+        return;
+    }
+    // This is the app ELF digest from the descriptor, not the signed OTA hash.
+    char digest[4][17];
+    const char* digest_lines[] = { digest[0], digest[1], digest[2], digest[3] };
+    for (size_t row = 0; row < 4; ++row) {
+        for (size_t col = 0; col < 8; ++col) {
+            snprintf(&digest[row][col * 2], 3, "%02x", (unsigned)running_app_info.app_elf_sha256[row * 8 + col]);
+        }
+    }
+    twatch_info_page("App ELF SHA256", digest_lines, 4, false);
+}
+
+static void twatch_show_diagnostics(void)
+{
+    char psram[40], ram[40], dma[40];
+    snprintf(psram, sizeof(psram), "PSRAM: %u/%u KiB",
+        (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+        (unsigned)(esp_psram_is_initialized() ? esp_psram_get_size() / 1024 : 0));
+    snprintf(ram, sizeof(ram), "Internal free: %u KiB",
+        (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
+    snprintf(dma, sizeof(dma), "DMA largest: %u KiB",
+        (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024));
+    const char* memory[] = { psram, ram, dma };
+    if (!twatch_info_page("Memory Diagnostics", memory, 3, true)) {
+        return;
+    }
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    char revision[32], cores[32], reset[32];
+    snprintf(revision, sizeof(revision), "ESP32-S3 rev: %u", (unsigned)chip.revision);
+    snprintf(cores, sizeof(cores), "CPU cores: %u", (unsigned)chip.cores);
+    snprintf(reset, sizeof(reset), "Reset reason: %u", (unsigned)esp_reset_reason());
+    const char* system[] = { revision, cores, reset, "Power: see Device Info" };
+    if (!twatch_info_page("Hardware Diagnostics", system, 4, true)) {
+        return;
+    }
+    uint32_t rtc_epoch;
+    const uint32_t synced = storage_get_twatch_rtc_sync();
+    const bool rtc_valid = synced && twatch_rtc_read_epoch(&rtc_epoch) && rtc_epoch >= synced;
+    const char* peripherals[] = {
+        rtc_valid ? "RTC: Synchronized" : "RTC: Sync needed",
+        twatch_haptic_available() ? "Haptics: Available" : "Haptics: Unavailable",
+        twatch_motion_detected_hardware() ? "BMA423: Present" : "BMA423: Not detected",
+        gui_twatch_crown_seen() ? "Crown: Press detected"
+            : twatch_crown_available() ? "Crown IRQ: Ready" : "Crown IRQ: Unavailable"
+    };
+    twatch_info_page("Peripherals", peripherals, 4, false);
+}
+#endif
+
+// Only used for read-only pages whose sole action is returning to their caller.
+static void wait_info_exit(gui_activity_t* act, int32_t exit_event)
+{
+    gui_twatch_home_enable(act);
+    gui_set_current_activity(act);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    int32_t event;
+    while (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)) {
+        if (event == exit_event || gui_twatch_home_pending()) {
+            break;
+        }
+    }
+#else
+    while (!gui_activity_wait_event(act, GUI_BUTTON_EVENT, exit_event, NULL, NULL, NULL, 0)) {
+        // await button press
+    }
+#endif
+}
+
 static void handle_storage(void)
 {
     size_t entries_used, entries_free;
@@ -2015,11 +2391,7 @@ static void handle_storage(void)
     }
 
     gui_activity_t* const act = make_storage_stats_activity(entries_used, entries_free);
-    gui_set_current_activity(act);
-    while (
-        !gui_activity_wait_event(act, GUI_BUTTON_EVENT, BTN_SETTINGS_DEVICE_INFO_STORAGE_EXIT, NULL, NULL, NULL, 0)) {
-        // await button press
-    }
+    wait_info_exit(act, BTN_SETTINGS_DEVICE_INFO_STORAGE_EXIT);
 }
 
 static void handle_info_detail_screen(const char* title, const char* detail)
@@ -2029,10 +2401,7 @@ static void handle_info_detail_screen(const char* title, const char* detail)
 
     const bool show_help_btn = false;
     gui_activity_t* const act = make_show_single_value_activity(title, detail, show_help_btn);
-    gui_set_current_activity(act);
-    while (!gui_activity_wait_event(act, GUI_BUTTON_EVENT, BTN_BACK, NULL, NULL, NULL, 0)) {
-        // await button press
-    }
+    wait_info_exit(act, BTN_BACK);
 }
 
 static void handle_display_fwversion(void) { handle_info_detail_screen("Firmware Version", running_app_info.version); }
@@ -2072,6 +2441,51 @@ static void handle_display_mac_address(void)
 #ifdef CONFIG_HAS_BATTERY
 static void handle_display_battery_volts(void)
 {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    twatch_power_info_t info;
+    twatch_get_power_info(&info);
+    if (!info.status_valid) {
+        const char* lines[] = { "PMU unavailable" };
+        twatch_info_page("Power Info", lines, 1, false);
+        return;
+    }
+    char battery[32] = "Battery: unavailable";
+    char vbat[32] = "Battery: -- mV";
+    char usb[32] = "USB: disconnected";
+    char system[32] = "System: -- mV";
+    if (!info.battery_present) {
+        snprintf(battery, sizeof(battery), "No battery");
+    } else if (info.percent <= 100) {
+        snprintf(battery, sizeof(battery), "Battery: %u%%", (unsigned)info.percent);
+    }
+    if (info.battery_mv) {
+        snprintf(vbat, sizeof(vbat), "%u mV%s", (unsigned)info.battery_mv, info.charging ? " charging" : "");
+    }
+    if (info.usb_present) {
+        if (info.usb_mv) {
+            snprintf(usb, sizeof(usb), "USB: %u mV", (unsigned)info.usb_mv);
+        } else {
+            snprintf(usb, sizeof(usb), "USB: connected");
+        }
+    }
+    if (info.system_mv) {
+        snprintf(system, sizeof(system), "System: %u mV", (unsigned)info.system_mv);
+    }
+    const char* lines[] = { battery, vbat, usb, system };
+    if (twatch_info_page("Power Info", lines, 4, true)) {
+        char temperature[32] = "PMU temp: unavailable";
+        if (info.pmu_temp_valid) {
+            const int temp = info.pmu_temp_deci_c;
+            const unsigned magnitude = temp < 0 ? (unsigned)-temp : (unsigned)temp;
+            snprintf(temperature, sizeof(temperature), "PMU: %s%u.%u C",
+                temp < 0 ? "-" : "", magnitude / 10, magnitude % 10);
+        }
+        const char* details[] = { temperature, "PMU die temperature",
+            info.usb_present ? "USB power: Present" : "USB power: Absent",
+            "Low battery alert: 15%" };
+        twatch_info_page("Power Diagnostics", details, 4, false);
+    }
+#else
     char power_status[32] = "NO BAT";
 #ifdef CONFIG_HAS_AXP
     const int ret = snprintf(power_status, sizeof(power_status), "%umv", power_get_vbat());
@@ -2101,6 +2515,7 @@ static void handle_display_battery_volts(void)
 #endif
 
     handle_info_detail_screen("Battery Volts", power_status);
+#endif
 }
 #endif // CONFIG_HAS_BATTERY
 
@@ -2129,15 +2544,19 @@ static void handle_network_type(gui_view_node_t* network_type_item)
     network_type_t type = keychain_get_network_type_restriction();
 
     gui_view_node_t* network_textbox = NULL;
-    gui_activity_t* const act_network = make_carousel_activity("Network Type", NULL, &network_textbox);
+    gui_activity_t* const act_network = make_settings_carousel_activity("Network Type", NULL, &network_textbox);
     update_network_carousel_item(network_textbox, type);
 
     // Show, and await button click
+    gui_twatch_home_enable(act_network);
     gui_set_current_activity(act_network);
 
     int32_t ev_id;
     while (true) {
         if (gui_activity_wait_event(act_network, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+            if (gui_twatch_home_pending() || ev_id == GUI_TWATCH_BACK_EVENT) {
+                return;
+            }
             if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
                 type = type == NETWORK_TYPE_TEST ? NETWORK_TYPE_MAIN
                                                  : NETWORK_TYPE_TEST; // Just toggle label at this point
@@ -2174,6 +2593,198 @@ static gui_activity_t* create_settings_menu(const bool startup_menu)
     return act;
 }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+static void handle_twatch_watch_prefs(void)
+{
+    const uint8_t initial = storage_get_twatch_prefs();
+    uint8_t prefs = initial;
+    gui_view_node_t *haptic = NULL, *zone = NULL, *boot = NULL, *display_policy = NULL;
+    gui_make_text(&haptic, "", TFT_WHITE);
+    gui_make_text(&zone, "", TFT_WHITE);
+    gui_make_text(&boot, "", TFT_WHITE);
+    gui_make_text(&display_policy, "", TFT_WHITE);
+    gui_set_align(haptic, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_align(zone, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_align(boot, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_align(display_policy, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    btn_data_t hdr[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
+        { .txt = "Save", .font = GUI_DEFAULT_FONT, .ev_id = BTN_YES }
+    };
+    btn_data_t rows[] = {
+        { .content = haptic, .ev_id = BTN_TWATCH_HAPTIC_LEVEL },
+        { .content = zone, .ev_id = BTN_TWATCH_TIME_ZONE },
+        { .content = boot, .ev_id = BTN_TWATCH_BOOT_VIEW },
+        { .content = display_policy, .ev_id = BTN_TWATCH_DISPLAY_POLICY }
+    };
+    gui_activity_t* const act = make_menu_activity("Watch Settings", hdr, 2, rows, 4);
+    gui_twatch_scroll_labels(haptic);
+    gui_twatch_scroll_labels(zone);
+    gui_twatch_scroll_labels(boot);
+    gui_twatch_scroll_labels(display_policy);
+    gui_twatch_home_enable(act);
+    while (true) {
+        const uint8_t level = prefs & TWATCH_PREF_HAPTIC_MASK;
+        gui_update_text(haptic, level == TWATCH_PREF_HAPTIC_OFF ? "Vibration: Off"
+            : level == TWATCH_PREF_HAPTIC_SOFT ? "Vibration: Soft" : "Vibration: Normal");
+        gui_update_text(zone, (prefs & TWATCH_PREF_BRUSSELS) ? "Time: Brussels" : "Time: UTC");
+        gui_update_text(boot, (prefs & TWATCH_PREF_AUTO_WATCH) ? "On boot: Watch" : "On boot: Menu");
+        const uint8_t screen_policy = prefs & TWATCH_PREF_DISPLAY_MASK;
+        gui_update_text(display_policy, screen_policy == TWATCH_PREF_DISPLAY_OFF ? "Screen: Tap to wake"
+            : screen_policy == TWATCH_PREF_DISPLAY_NORMAL ? "Screen: Normal" : "Screen: Eco dim");
+        gui_set_current_activity(act);
+        int32_t event = BTN_EVENT_TIMEOUT;
+        if (!gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)
+            || event == BTN_BACK || gui_twatch_home_pending()) {
+            twatch_haptic_set_level(initial & TWATCH_PREF_HAPTIC_MASK);
+            return;
+        }
+        if (event == BTN_TWATCH_HAPTIC_LEVEL) {
+            prefs = (prefs & ~TWATCH_PREF_HAPTIC_MASK) | ((level + 1) % 3);
+            twatch_haptic_set_level(prefs & TWATCH_PREF_HAPTIC_MASK);
+            twatch_haptic_click(); // finite optional preview
+        } else if (event == BTN_TWATCH_TIME_ZONE) {
+            prefs ^= TWATCH_PREF_BRUSSELS;
+        } else if (event == BTN_TWATCH_BOOT_VIEW) {
+            prefs ^= TWATCH_PREF_AUTO_WATCH;
+        } else if (event == BTN_TWATCH_DISPLAY_POLICY) {
+            const uint8_t next_policy = screen_policy == TWATCH_PREF_DISPLAY_DIM ? TWATCH_PREF_DISPLAY_OFF
+                : screen_policy == TWATCH_PREF_DISPLAY_OFF ? TWATCH_PREF_DISPLAY_NORMAL : TWATCH_PREF_DISPLAY_DIM;
+            prefs = (prefs & ~TWATCH_PREF_DISPLAY_MASK) | next_policy;
+        } else if (event == BTN_YES) {
+            if (prefs != initial && !storage_set_twatch_prefs(prefs)) {
+                twatch_haptic_set_level(initial & TWATCH_PREF_HAPTIC_MASK);
+                twatch_haptic_warning();
+                await_error("Settings not saved");
+            } else {
+                twatch_haptic_set_level(prefs & TWATCH_PREF_HAPTIC_MASK);
+            }
+            return;
+        }
+    }
+}
+
+static void handle_twatch_power_off(void)
+{
+    if (!twatch_power_off_available()) {
+        await_message_3("Battery power only", "Disconnect USB", "or use Lock / Restart");
+        return;
+    }
+    const char* lines[] = { "Lock and power off?", "Hold to confirm",
+        keychain_has_temporary() ? "Temporary keys cleared" : "Press crown to restart" };
+    if (!await_yesno_activity_critical("Power Off", lines, 3, false, NULL)) {
+        return;
+    }
+    if (!twatch_power_off_available()) {
+        await_message("Disconnect USB first");
+        return;
+    }
+    // Never call a PMU shutdown with decrypted keys still in memory.
+    keychain_clear();
+    (void)power_backlight_off();
+    (void)power_shutdown();
+    // A real PMU power-off never reaches here. If the board stays powered,
+    // a secure restart is the fail-safe, even if USB was inserted concurrently.
+    vTaskDelay(pdMS_TO_TICKS(700));
+    esp_restart();
+}
+
+// Brussels uses the current EU last-Sunday rule; UTC remains selectable.
+// The stored/system epoch is always UTC and is never changed for display.
+static bool twatch_brussels_dst(const struct tm* utc)
+{
+    const bool after_transition = utc->tm_mday - utc->tm_wday >= 25
+        && (utc->tm_wday != 0 || utc->tm_hour >= 1);
+    if (utc->tm_mon == 2) {
+        return after_transition;
+    }
+    if (utc->tm_mon == 9) {
+        return !after_transition;
+    }
+    return utc->tm_mon > 2 && utc->tm_mon < 9;
+}
+
+static void twatch_face_update_text(gui_view_node_t* node, char* cache, size_t cache_len, const char* value)
+{
+    if (strcmp(cache, value)) {
+        snprintf(cache, cache_len, "%s", value);
+        gui_update_text(node, cache);
+    }
+}
+
+static bool twatch_watch_can_enter(void)
+{
+    return twatch_crown_available()
+        && (watch_crown_confirmed || gui_twatch_crown_seen() || (storage_get_twatch_prefs() & TWATCH_PREF_CROWN_TESTED));
+}
+
+static void twatch_watch_note_crown(void)
+{
+    watch_crown_confirmed = true;
+    const uint8_t prefs = storage_get_twatch_prefs();
+    if (!(prefs & TWATCH_PREF_CROWN_TESTED)) {
+        (void)storage_set_twatch_prefs(prefs | TWATCH_PREF_CROWN_TESTED);
+    }
+}
+
+static void twatch_face_reset(void)
+{
+    watch_face_prefs = storage_get_twatch_prefs();
+    watch_power_sampled = watch_refreshed = false;
+    watch_last_time[0] = watch_last_date[0] = watch_last_power[0] = watch_last_battery[0] = '\0';
+}
+
+static void twatch_face_refresh(void)
+{
+    const TickType_t tick = xTaskGetTickCount();
+    if (watch_refreshed && tick - watch_refresh_tick < pdMS_TO_TICKS(1000)) {
+        return;
+    }
+    watch_refreshed = true;
+    watch_refresh_tick = tick;
+    const bool dark = idletimer_twatch_watch_tick();
+    const time_t now = time(NULL);
+    char time_text[16] = "--:--", date[32] = "-- --- ----";
+    struct tm utc;
+    if (now >= (time_t)1577836800 && (uint64_t)now <= UINT64_C(4102444799) && gmtime_r(&now, &utc)) {
+        const bool brussels = (watch_face_prefs & TWATCH_PREF_BRUSSELS) != 0;
+        const bool dst = brussels && twatch_brussels_dst(&utc);
+        const time_t local = now + (brussels ? (dst ? 7200 : 3600) : 0);
+        struct tm shown;
+        if (gmtime_r(&local, &shown)) {
+            (void)strftime(time_text, sizeof(time_text), "%H:%M", &shown);
+            (void)strftime(date, sizeof(date), "%a, %d %b %Y", &shown);
+        }
+    }
+    twatch_face_update_text(watch_face.time_text, watch_last_time, sizeof(watch_last_time), time_text);
+    twatch_face_update_text(watch_face.date_text, watch_last_date, sizeof(watch_last_date), date);
+
+    if (dark) {
+        // Keep the RTC/time text current while black, but do not poll PMU
+        // telemetry until a real wake. Refresh percentage promptly on wake.
+        watch_power_sampled = false;
+        return;
+    }
+    const TickType_t battery_period = pdMS_TO_TICKS(
+        (watch_face_prefs & TWATCH_PREF_DISPLAY_MASK) == TWATCH_PREF_DISPLAY_NORMAL ? 10000 : 30000);
+    if (!watch_power_sampled || tick - watch_power_tick >= battery_period) {
+        watch_power_sampled = true;
+        watch_power_tick = tick;
+        twatch_power_info_t info;
+        twatch_get_power_info(&info);
+        char power[8] = "--%";
+        char icon[2] = { '0', '\0' };
+        if (info.status_valid && info.battery_present && info.percent <= 100) {
+            snprintf(power, sizeof(power), "%u%%", (unsigned)info.percent);
+            // Existing Jade horizontal battery glyphs: 0..5 and +12 charging.
+            icon[0] = '0' + (info.percent + 19) / 20 + (info.charging ? 12 : 0);
+        }
+        twatch_face_update_text(watch_face.power_text, watch_last_power, sizeof(watch_last_power), power);
+        twatch_face_update_text(watch_face.battery_icon, watch_last_battery, sizeof(watch_last_battery), icon);
+    }
+}
+#endif
+
 static void handle_settings(const bool startup_menu)
 {
     // Create the appropriate 'Settings' menu
@@ -2195,11 +2806,15 @@ static void handle_settings(const bool startup_menu)
     // NOTE: menu navigation frees prior screens, as the navigation is
     // potentially unbound with all the back and forward buttons.
     bool done = false;
-    while (!done) {
+    while (!done && !gui_twatch_home_pending()) {
+        gui_twatch_home_enable(act);
         gui_set_current_activity_ex(act, true);
 
-        int32_t ev_id;
+        int32_t ev_id = BTN_EVENT_TIMEOUT;
         gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0);
+        if (gui_twatch_home_pending()) {
+            break;
+        }
 
         switch (ev_id) {
 
@@ -2224,6 +2839,12 @@ static void handle_settings(const bool startup_menu)
 
         case BTN_SETTINGS_DEVICE:
         case BTN_SETTINGS_INFO_EXIT:
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        case BTN_SETTINGS_PREFS_EXIT:
+            act = hw_locked_uninitialised ? make_twatch_uninitialised_device_settings_activity()
+                                          : make_device_settings_activity();
+            break;
+#else
             // Change to 'Device' menu
             act = make_device_settings_activity();
             break;
@@ -2232,12 +2853,45 @@ static void handle_settings(const bool startup_menu)
             // Change to 'Device' menu (or 'uninitialised options' menu)
             act = hw_locked_uninitialised ? make_uninitialised_settings_activity() : make_device_settings_activity();
             break;
+#endif
 
         case BTN_SETTINGS_INFO:
         case BTN_SETTINGS_DEVICE_INFO_EXIT:
             // Change to 'Info' menu
             act = make_info_activity(running_app_info.version);
             break;
+
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        case BTN_TWATCH_BOOT_BRIGHTNESS:
+            handle_screen_brightness();
+            act = create_settings_menu(startup_menu);
+            break;
+        case BTN_TWATCH_BOOT_SECURITY:
+            twatch_show_security_center();
+            act = create_settings_menu(startup_menu);
+            break;
+        case BTN_TWATCH_PREFS_SECURITY:
+            twatch_show_security_center();
+            act = make_prefs_settings_activity(hw_locked_initialised, hw_qr_mode ? &network_type_item : NULL);
+            if (hw_qr_mode && network_type_item) {
+                update_network_menu_label(network_type_item);
+            }
+            break;
+        case BTN_TWATCH_INFO_SECURITY:
+            twatch_show_security_center();
+            act = make_info_activity(running_app_info.version);
+            break;
+        case BTN_TWATCH_DIAGNOSTICS:
+            twatch_show_diagnostics();
+            act = make_info_activity(running_app_info.version);
+            break;
+        case BTN_TWATCH_WATCH_PREFS:
+            handle_twatch_watch_prefs();
+            break;
+        case BTN_TWATCH_POWER_OFF:
+            handle_twatch_power_off();
+            break;
+#endif
 
         case BTN_SETTINGS_DEVICE_INFO:
             // Change to 'Device' menu
@@ -2293,6 +2947,10 @@ static void handle_settings(const bool startup_menu)
 #ifdef CONFIG_HAS_BATTERY
         case BTN_SETTINGS_DEVICE_INFO_BATTERY:
             handle_display_battery_volts();
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+            // The read-only power page frees the old menu.
+            act = make_device_info_activity();
+#endif
             break;
 #endif
 
@@ -2325,9 +2983,13 @@ static void handle_settings(const bool startup_menu)
 // NOTE: Only boards listed here have brightness controls
 #if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)                                     \
     || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)                           \
-    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)                         \
+    || defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
         case BTN_SETTINGS_DISPLAY_BRIGHTNESS:
             handle_screen_brightness();
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+            act = make_display_settings_activity();
+#endif
             break;
 #endif
 
@@ -2470,6 +3132,8 @@ static void handle_settings(const bool startup_menu)
             break;
         }
     }
+    // Nested HOME-enabled screens unwind here, not to their immediate parent.
+    (void)gui_twatch_take_home();
 }
 
 void offer_startup_options(void)
@@ -2483,10 +3147,14 @@ static void handle_session(void)
 {
     gui_activity_t* const act = make_session_activity();
     int32_t ev_id;
+    gui_twatch_home_enable(act);
 
     while (true) {
         gui_set_current_activity(act);
         if (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
+            if (gui_twatch_take_home()) {
+                return;
+            }
             switch (ev_id) {
             case BTN_SESSION_LOGOUT:
                 // Logout of current wallet, delete keychain
@@ -2494,10 +3162,21 @@ static void handle_session(void)
                 return;
 
             case BTN_SESSION_SLEEP:
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+                // Until physical wake is verified, use an explicit secure restart.
+                keychain_clear();
+                esp_restart();
+#else
                 // Shutdown Jade
                 power_shutdown();
+#endif
                 return;
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+            case BTN_TWATCH_POWER_OFF:
+                handle_twatch_power_off();
+                break;
+#endif
             case BTN_SESSION_EXIT:
                 return;
 
@@ -2586,6 +3265,32 @@ static void handle_btn(const int32_t btn)
         break;
 
     // The 'connect' screen
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    case BTN_TWATCH_WATCH:
+        if (!keychain_get() && !show_connect_screen) {
+            if (twatch_watch_can_enter()) {
+                show_watch_screen = true;
+            } else {
+                await_message_2(twatch_crown_available() ? "Test crown first" : "Crown unavailable",
+                    "Press crown in Options");
+            }
+        }
+        break;
+    case BTN_TWATCH_LOCK_WATCH:
+        if (keychain_get() && !show_connect_screen) {
+            if (!twatch_watch_can_enter()) {
+                await_message_2("Test crown first", "Press crown in Options");
+                break;
+            }
+            const char* lines[] = { "Lock and show watch?", "Hold to confirm",
+                keychain_has_temporary() ? "Temporary keys cleared" : "Wallet will be locked" };
+            if (await_yesno_activity_critical("Lock & Watch", lines, 3, false, NULL)) {
+                keychain_clear();
+                show_watch_screen = true;
+            }
+        }
+        break;
+#endif
     case BTN_CONNECT:
         show_connect_screen = true;
         break;
@@ -2650,10 +3355,17 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
     const uint8_t initial_userdata = keychain_get_userdata();
     const jade_msg_source_t initial_connection_selection = initialisation_source;
     const bool initial_show_connect_screen = show_connect_screen;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    const bool initial_show_watch_screen = show_watch_screen;
+#endif
 
     while (keychain_get() == initial_keychain && keychain_has_pin() == initial_has_pin
         && keychain_get_userdata() == initial_userdata && initial_show_connect_screen == show_connect_screen
-        && initialisation_source == initial_connection_selection) {
+        && initialisation_source == initial_connection_selection
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        && initial_show_watch_screen == show_watch_screen
+#endif
+    ) {
         // If the last loop did something, ensure the current dashboard screen
         // is displayed. (Doing this too eagerly can either cause unnecessary
         // screen flicker or can cause the dashboard to overwrite other screens
@@ -2665,6 +3377,60 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
         // Fresh iteration
         acted = false;
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        // A validated physical press in ANY opt-in menu also proves the key
+        // works; persist this once the main task is back at the dashboard.
+        if (gui_twatch_crown_seen() && !watch_crown_confirmed) {
+            twatch_watch_note_crown();
+        }
+        const unsigned crown_home = gui_twatch_take_home_mode();
+        if (crown_home) {
+            if (show_watch_screen) {
+                show_watch_screen = false;
+                break;
+            }
+            if (crown_home == 2 && !show_connect_screen) {
+                twatch_watch_note_crown();
+                if (twatch_watch_can_enter()) {
+                    // A crown press on the actual root is a lock request.
+                    // A temporary signer must still explicitly confirm loss
+                    // of its in-memory keys; a persisted wallet can relock.
+                    if (initial_keychain && keychain_has_temporary()) {
+                        main_thread_action = MAIN_THREAD_ACTIVITY_UI_MENU;
+                        handle_btn(BTN_TWATCH_LOCK_WATCH);
+                        cleanup_jade_process(process);
+                        sensitive_assert_empty();
+                        main_thread_action = MAIN_THREAD_ACTIVITY_NONE;
+                        if (!show_watch_screen) {
+                            acted = true;
+                            continue;
+                        }
+                    } else {
+                        if (initial_keychain) {
+                            keychain_clear();
+                        }
+                        show_watch_screen = true;
+                    }
+                    break;
+                }
+            }
+#else
+        if (gui_twatch_take_home()) {
+#endif
+            if (show_connect_screen && !initial_keychain) {
+                show_connect_screen = false;
+            } else if (!show_connect_screen) {
+                home_screen_menu_item = 0;
+                update_home_screen_menu();
+            }
+            continue;
+        }
+
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        if (show_watch_screen && !keychain_get() && gui_current_activity() == act_dashboard) {
+            twatch_face_refresh();
+        }
+#endif
         // 1. Process any message if available (do not block if no message available)
         jade_process_load_in_message(process, false);
         if (process->ctx.cbor) {
@@ -2678,6 +3444,11 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
         int32_t ev_id;
         if (!acted) {
             if (sync_wait_event(event_data, &ev_base, &ev_id, NULL, 100 / portTICK_PERIOD_MS) == ESP_OK) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                if (show_watch_screen) {
+                    // Only the out-of-band crown HOME request exits Watch Mode.
+                } else
+#endif
                 if (show_connect_screen && ev_base == GUI_BUTTON_EVENT) {
                     // Normal button press from some other home-like screen
                     // (eg. connect/connect-to screens etc)
@@ -2790,9 +3561,15 @@ void dashboard_process(void* process_ptr)
     wait_event_data_t* const event_data = gui_activity_make_wait_event_data(act_home);
     JADE_ASSERT(event_data);
 
-    // Register for all events on the home screen
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
     gui_activity_register_event(act_home, GUI_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, event_data);
-
+    // V2's existing auto-watch preference is honored only after a crown test.
+    show_watch_screen = twatch_watch_can_enter()
+        && (storage_get_twatch_prefs() & TWATCH_PREF_AUTO_WATCH) != 0;
+#else
+    gui_twatch_home_enable(act_home);
+    gui_activity_register_event(act_home, GUI_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, event_data);
+#endif
     while (true) {
         // Create/set current 'dashboard' screen, then process all events until that
         // dashboard is no longer appropriate - ie. until the keychain is set (or unset).
@@ -2813,6 +3590,32 @@ void dashboard_process(void* process_ptr)
         const bool has_pin = keychain_has_pin();
         const keychain_t* initial_keychain = keychain_get();
 
+        wait_event_data_t* dashboard_events = event_data;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        if (initial_keychain || show_connect_screen || awaiting_attestation_data()) {
+            show_watch_screen = false;
+        }
+#if defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        // Set the asynchronous pairing gate before stopping NimBLE. Stop
+        // before creating/displaying the managed clock to avoid a late pairing
+        // screen replacing it. The pairing wait also observes this gate.
+        gui_twatch_set_stealth_gate(show_watch_screen);
+        if (show_watch_screen) {
+            ble_stop();
+        }
+#endif
+        if (show_watch_screen) {
+            twatch_face_reset();
+        }
+        idletimer_twatch_set_watch_mode(show_watch_screen, watch_face_prefs & TWATCH_PREF_DISPLAY_MASK);
+        if (show_watch_screen) {
+            act_dashboard = make_twatch_face_activity(&watch_face, has_pin);
+            dashboard_events = gui_activity_make_wait_event_data(act_dashboard);
+            JADE_ASSERT(dashboard_events);
+            gui_activity_register_event(
+                act_dashboard, GUI_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, dashboard_events);
+        } else
+#endif
         if (awaiting_attestation_data()) {
             // Blank screen while awaiting attestation data upload
             act_dashboard = gui_make_activity();
@@ -2829,6 +3632,7 @@ void dashboard_process(void* process_ptr)
             } else {
                 JADE_LOGI("User navigated to 'connect' screen");
                 act_dashboard = make_connect_activity();
+                gui_twatch_home_enable(act_dashboard);
                 gui_activity_register_event(
                     act_dashboard, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, event_data);
             }
@@ -2854,7 +3658,7 @@ void dashboard_process(void* process_ptr)
         // a new 'dashboard' screen and re-running the dashboard processing loop.
         // NOTE: connecting or disconnecting serial or ble will cause any keys to
         // be cleared (and bzero'd).
-        do_dashboard(process, initial_keychain, has_pin, act_dashboard, event_data);
+        do_dashboard(process, initial_keychain, has_pin, act_dashboard, dashboard_events);
     }
 }
 #endif // AMALGAMATED_BUILD

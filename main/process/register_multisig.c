@@ -18,7 +18,7 @@
 #include <sodium/utils.h>
 
 bool show_multisig_activity(const char* multisig_name, bool is_sorted, uint32_t threshold, size_t num_signers,
-    const signer_t* signer_details, const size_t num_signer_details, const char* master_blinding_key_hex,
+    script_variant_t variant, const signer_t* signer_details, const size_t num_signer_details, const char* master_blinding_key_hex,
     const uint8_t* wallet_fingerprint, size_t wallet_fingerprint_len, bool initial_confirmation, bool overwriting,
     bool is_valid);
 
@@ -103,7 +103,7 @@ static int register_multisig(const char* multisig_name, const network_t network_
     // Check to see whether user accepted or declined
     const bool is_valid = true;
     const bool initial_confirmation = true;
-    const bool confirmed = show_multisig_activity(multisig_name, sorted, threshold, num_signers, signers, num_signers,
+    const bool confirmed = show_multisig_activity(multisig_name, sorted, threshold, num_signers, script_variant, signers, num_signers,
         master_blinding_key_hex, wallet_fingerprint, sizeof(wallet_fingerprint), initial_confirmation, overwriting,
         is_valid);
     if (master_blinding_key_hex) {

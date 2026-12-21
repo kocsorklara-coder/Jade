@@ -81,7 +81,11 @@ void sign_attestation_process(void* process_ptr)
 
     // User to confirm signing
     const char* message[] = { "Sign Genuine Check?" };
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    if (!await_yesno_activity_critical("Genuine Check", message, 1, true, "blkstrm.com/genuine")) {
+#else
     if (!await_yesno_activity("Genuine Check", message, 1, true, "blkstrm.com/genuine")) {
+#endif
         JADE_LOGW("User declined to sign attestation");
         jade_process_reject_message(process, CBOR_RPC_USER_CANCELLED, "User declined to sign genuine check");
         goto cleanup;
