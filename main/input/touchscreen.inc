@@ -1,6 +1,9 @@
 #include "gui.h"
 #include "jade_assert.h"
 #include "jade_tasks.h"
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#include "power.h"
+#endif
 
 #if defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2)
 // No PMU, so relevant power files will not have been included
@@ -34,6 +37,43 @@ void power_i2c_bus_attach(i2c_master_bus_handle_t bus);
 void power_i2c_bus_detach(void);
 #endif
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+// A fresh down edge must precede short+release, in either PMU report order.
+// Simultaneous/unobserved edges, long presses and failed reads are discarded.
+typedef struct {
+    bool armed, short_seen, release_seen;
+    TickType_t start;
+    unsigned generation;
+} twatch_crown_press_t;
+
+static void twatch_crown_process(twatch_crown_press_t* press, bool valid, uint8_t flags, TickType_t now)
+{
+    if (!valid || (flags & TWATCH_CROWN_LONG)
+        || (press->armed && now - press->start > pdMS_TO_TICKS(1600))) {
+        *press = (twatch_crown_press_t){ 0 };
+        return;
+    }
+    if (flags & TWATCH_CROWN_DOWN) {
+        *press = (twatch_crown_press_t){ 0 };
+        if (flags & (TWATCH_CROWN_SHORT | TWATCH_CROWN_RELEASE)) {
+            return;
+        }
+        press->start = now;
+        press->armed = gui_twatch_home_begin(&press->generation);
+        return;
+    }
+    if (!press->armed) {
+        return;
+    }
+    press->short_seen |= (flags & TWATCH_CROWN_SHORT) != 0;
+    press->release_seen |= (flags & TWATCH_CROWN_RELEASE) != 0;
+    if (press->short_seen && press->release_seen) {
+        const unsigned generation = press->generation;
+        *press = (twatch_crown_press_t){ 0 };
+        gui_twatch_home_release(generation);
+    }
+}
+#else
 enum touch_zone { ZONE_NONE, ZONE_PREV, ZONE_CLICK, ZONE_NEXT };
 
 // Which navbar zone (thirds of the display width) the given x coordinate falls in.  A small
@@ -64,7 +104,10 @@ static void touch_zone_action(const enum touch_zone zone)
         gui_prev();
         break;
     case ZONE_CLICK:
+#if !defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) || !defined(CONFIG_DISPLAY_TOUCH_DIRECT)
         gui_front_click();
+#endif
+        // Watch HOME is handled on release with an activity-generation token.
         break;
     case ZONE_NEXT:
         gui_next();
@@ -73,6 +116,8 @@ static void touch_zone_action(const enum touch_zone zone)
         break;
     }
 }
+
+#endif // T-Watch direct touch / legacy zones
 
 static void touchscreen_task(void* ignored)
 {
@@ -142,6 +187,57 @@ static void touchscreen_task(void* ignored)
     bool touch_mirrored = false;
 #endif
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    bool touch_was_pressed = false;
+    bool twatch_touch_fault = false;
+    twatch_crown_press_t crown_press = { 0 };
+    bool touch_mirrored = false;
+    // The full 240x240 panel is application space. No virtual select zones.
+    while (!shutdown_requested) {
+        uint8_t crown_flags = 0;
+        const bool crown_ok = twatch_crown_read_events(&crown_flags);
+        // Before registering HOME, invalidate any in-progress finger interaction.
+        // Never allow a held finger to authorize a button after physical navigation.
+        if (crown_ok && (crown_flags & TWATCH_CROWN_DOWN) && touch_was_pressed) {
+            twatch_touch_fault = true;
+            gui_touch_cancel();
+        }
+        twatch_crown_process(&crown_press, crown_ok, crown_flags, xTaskGetTickCount());
+        const bool flipped = gui_get_flipped_orientation();
+        if (touch_mirrored != flipped) {
+            if (touch_was_pressed) {
+                twatch_touch_fault = true;
+                gui_touch_cancel();
+            }
+            ESP_ERROR_CHECK(esp_lcd_touch_set_mirror_x(ret_touch, false));
+            ESP_ERROR_CHECK(esp_lcd_touch_set_mirror_y(ret_touch, flipped));
+            touch_mirrored = flipped;
+        }
+        touch_cnt = 0;
+        if (esp_lcd_touch_read_data(ret_touch) != ESP_OK
+            || esp_lcd_touch_get_data(ret_touch, &touch_point, &touch_cnt, 1) != ESP_OK
+            || (touch_cnt && (touch_point.x >= CONFIG_DISPLAY_WIDTH || touch_point.y >= CONFIG_DISPLAY_HEIGHT))) {
+            twatch_touch_fault = true;
+            gui_touch_cancel();
+        } else {
+            const bool down = touch_cnt > 0;
+            if (twatch_touch_fault || gui_twatch_home_pending()) {
+                // A failed read or concurrent crown action requires a real release.
+                gui_touch_cancel();
+                if (!down) {
+                    twatch_touch_fault = false;
+                    gui_touch_update(0, CONFIG_DISPLAY_OFFSET_Y, false);
+                } else {
+                    twatch_touch_fault = true;
+                }
+            } else {
+                gui_touch_update(touch_point.x, touch_point.y + CONFIG_DISPLAY_OFFSET_Y, down);
+            }
+            touch_was_pressed = down;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+#else
     // A navbar touch belongs to the zone it started in and acts once, on release, like the
     // physical buttons (see navbtns.inc).  The finger leaving the navbar or reaching another
     // zone cancels it, so drifting during a touch can't trigger a neighbouring action.
@@ -156,12 +252,24 @@ static void touchscreen_task(void* ignored)
     // Whether the current press started on the navbar - kept apart from press_zone, which
     // is also ZONE_NONE for a navbar press that started in a dead zone or was cancelled
     bool is_strip_press = false;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    bool twatch_touch_fault = false;
+    unsigned home_generation = 0;
+    bool home_started = false;
+#endif
 #endif
 
     while (!shutdown_requested) {
 #if DISPLAY_HAS_TOUCH_NAVBAR
         const bool flipped = gui_get_flipped_orientation();
         if (touch_mirrored != flipped) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (touch_was_pressed) {
+                twatch_touch_fault = true;
+                press_zone = ZONE_NONE;
+                gui_touch_cancel();
+            }
+#endif
 #ifdef CONFIG_BOARD_TYPE_WS_TOUCH_LCD35
             // The axes are swapped here, so the display's y comes from the panel's x:
             // mirror that one instead, starting from the mirror_x set above
@@ -178,9 +286,27 @@ static void touchscreen_task(void* ignored)
         if (esp_lcd_touch_read_data(ret_touch) == ESP_OK
             && esp_lcd_touch_get_data(ret_touch, &touch_point, &touch_cnt, 1) == ESP_OK) {
             const bool touchpad_pressed = touch_cnt > 0;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (twatch_touch_fault) {
+                if (!touchpad_pressed) {
+                    twatch_touch_fault = false;
+                    touch_was_pressed = false;
+                    is_strip_press = false;
+                    press_zone = ZONE_NONE;
+                    gui_touch_update(0, 0, false);
+                }
+                vTaskDelay(20 / portTICK_PERIOD_MS);
+                continue;
+            }
+#endif
 
             // Once the finger is lifted touch_point keeps its last-read position
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            const bool in_navbar = touch_point.y >= CONFIG_DISPLAY_HEIGHT
+                && touch_point.y < CONFIG_DISPLAY_HEIGHT + TOUCH_BUTTON_AREA;
+#else
             const bool in_navbar = touch_point.y > CONFIG_DISPLAY_HEIGHT;
+#endif
             const enum touch_zone zone = in_navbar ? get_touch_zone(touch_point.x) : ZONE_NONE;
 
             if (touchpad_pressed && !touch_was_pressed) {
@@ -201,8 +327,16 @@ static void touchscreen_task(void* ignored)
 #endif
 #ifdef CONFIG_DISPLAY_TOUCH_DIRECT
                 is_strip_press = in_navbar;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+                home_started = zone == ZONE_CLICK && gui_twatch_home_begin(&home_generation);
 #endif
+#endif
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            // Release coordinates may be stale or zero: only cancel on actual down samples.
+            } else if (touchpad_pressed && press_zone != ZONE_NONE && (!in_navbar || zone != press_zone)) {
+#else
             } else if (press_zone != ZONE_NONE && (!in_navbar || (zone != ZONE_NONE && zone != press_zone))) {
+#endif
                 press_zone = ZONE_NONE;
             } else if (touchpad_pressed) {
                 if ((press_zone == ZONE_PREV || press_zone == ZONE_NEXT) && zone == press_zone) {
@@ -215,7 +349,16 @@ static void touchscreen_task(void* ignored)
                 }
             } else if (touch_was_pressed) {
                 if (!repeated) {
-                    touch_zone_action(press_zone);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                    if (press_zone == ZONE_CLICK) {
+                        if (home_started) {
+                            gui_twatch_home_release(home_generation);
+                        }
+                    } else
+#endif
+                    {
+                        touch_zone_action(press_zone);
+                    }
                 }
                 press_zone = ZONE_NONE;
             }
@@ -232,8 +375,17 @@ static void touchscreen_task(void* ignored)
 #endif
 #endif
         }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        else {
+            // Do not count unsampled time toward confirmation, or release a virtual select.
+            twatch_touch_fault = true;
+            press_zone = ZONE_NONE;
+            gui_touch_cancel();
+        }
+#endif
         vTaskDelay(20 / portTICK_PERIOD_MS);
     }
+#endif // direct full-screen / legacy input
     // Since IDF 5.5 the i2c bus cannot be deleted while devices are still attached
 #ifdef CONFIG_BOARD_TYPE_WS_TOUCH_LCD35
     power_i2c_bus_detach();
