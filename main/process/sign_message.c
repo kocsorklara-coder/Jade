@@ -74,7 +74,11 @@ static int confirm_sign_message(const char* msg, const size_t msg_len, const cha
         return CBOR_RPC_INTERNAL_ERROR;
     }
 
-    if (is_gdk_login_challenge(msg, msg_len, pathstr)) {
+    if (is_gdk_login_challenge(msg, msg_len, pathstr)
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+        && false // Professional: require explicit approval even for login challenges
+#endif
+    ) {
         // gdk login challenge: sign without prompting the user to confirm.
         *skipped_confirm = true;
         JADE_LOGI("Auto-signing GDK login challenge message");

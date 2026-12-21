@@ -1181,7 +1181,7 @@ int sign_psbt(jade_process_t* process, CborValue* params, const network_t networ
 
         if (unverified_input_amount != 0 && !is_qr) {
             const char* fee_msg[] = { "Fee may be higher", "than shown.", "Sign anyway?" };
-            if (!await_yesno_activity("Sign Transaction", fee_msg, 3, false, "blkstrm.com/inputs")) {
+            if (!await_yesno_activity_critical("Sign Transaction", fee_msg, 3, false, "blkstrm.com/inputs")) {
                 *errmsg = "User declined to sign psbt";
                 retval = CBOR_RPC_USER_CANCELLED;
                 goto cleanup;
