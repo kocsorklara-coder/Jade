@@ -144,6 +144,13 @@ static void free_view_node(gui_view_node_t* node);
 // Restore the original warm gold (#E7BD73), byte-swapped RGB565.
 // The DIY wordmark is deliberately independent of the selected UI theme.
 static const color_t s3pro_professional_gold = 0xEEE5;
+#define S3PRO_APPROVAL_HOLD_MS 3000
+// Visual feedback only; never used as an authorization input.
+static unsigned s3pro_hold_progress;
+static void s3pro_set_hold_progress(unsigned progress)
+{
+    __atomic_store_n(&s3pro_hold_progress, progress, __ATOMIC_RELAXED);
+}
 #endif
 
 static void make_status_bar(void)
@@ -611,8 +618,18 @@ static bool select_next(gui_activity_t* activity)
     return true;
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+// Only explicitly marked final transaction/message approvals permit a hold.
+// All other critical events (including OTA) remain physical-only.
+static bool s3pro_hold_allowed(const struct view_node_button_data* data)
+{
+    return data->is_critical && (data->click_event_id == BTN_SIGNTX_ACCEPT
+        || data->click_event_id == BTN_SIGNMSG_ACCEPT);
+}
+#endif
+
 // trigger the action for the selected element
-static void select_action(gui_activity_t* activity)
+static void select_action(gui_activity_t* activity, const gui_view_node_t* touch_node, bool held)
 {
     JADE_ASSERT(activity);
 
@@ -623,10 +640,21 @@ static void select_action(gui_activity_t* activity)
     // Must be a button, as only buttons are selectable
     struct view_node_button_data* data = node_get_button_data(current->node);
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    // A touch must never dispatch a physical-only approval, even if a UI
+    // author forgot to mark the button critical.
+    if (touch_node && (current->node != touch_node || !current->node->is_active || (data->is_critical && !(held && s3pro_hold_allowed(data)))
+            || ((data->click_event_id == BTN_SIGNTX_ACCEPT || data->click_event_id == BTN_SIGNMSG_ACCEPT)
+                && !(held && s3pro_hold_allowed(data)))
+            || data->click_event_id == BTN_SIGNIDENTITY_ACCEPT || data->click_event_id == BTN_ACCEPT_SIGNATURE
+            || data->click_event_id == BTN_OTA_ACCEPT)) {
+        return;
+    }
     if (data->click_event_id == BTN_S3PRO_CAMERA_LIGHT && !current->node->is_active) {
         return;
     }
 #endif
+    (void)touch_node;
+    (void)held;
     if (data->click_event_id != GUI_BUTTON_EVENT_NONE) {
         JADE_ASSERT(current->node->activity == activity);
         const esp_err_t rc = esp_event_post(
@@ -1945,6 +1973,16 @@ static void render_button(gui_view_node_t* node)
     if (node->child) {
         render_node(node->child, cs);
     }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    const unsigned progress = __atomic_load_n(&s3pro_hold_progress, __ATOMIC_RELAXED);
+    if (progress && node->is_selected && s3pro_hold_allowed(data)
+        && cs->x2 > cs->x1 && cs->y2 - cs->y1 >= 3) {
+        const unsigned width = (cs->x2 - cs->x1) * progress / pdMS_TO_TICKS(S3PRO_APPROVAL_HOLD_MS);
+        if (width) {
+            display_fill_rect(cs->x1, cs->y2 - 3, width, 3, s3pro_professional_gold);
+        }
+    }
+#endif
 }
 
 static void render_vsplit(gui_view_node_t* node)
@@ -2087,6 +2125,20 @@ static void render_text(gui_view_node_t* node)
     const struct view_node_text_data* data = node_get_text_data(node);
 
     display_set_font(data->font);
+
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+    // Render-only countdown: never mutate the allocated label or approval state.
+    if (node->parent && node->parent->kind == BUTTON && node->parent->is_selected
+        && s3pro_hold_allowed(node_get_button_data(node->parent)) && strcmp(data->text, "Hold 3s") == 0) {
+        const unsigned elapsed = __atomic_load_n(&s3pro_hold_progress, __ATOMIC_RELAXED);
+        const char* label = elapsed >= pdMS_TO_TICKS(S3PRO_APPROVAL_HOLD_MS) ? "Confirmed"
+            : elapsed >= pdMS_TO_TICKS(2000) ? "Hold 1s"
+            : elapsed >= pdMS_TO_TICKS(1000) ? "Hold 2s" : "Hold 3s";
+        _fg = s3pro_professional_gold;
+        display_print_in_area(label, resolve_halign(0, data->halign), resolve_valign(0, data->valign), cs, 1);
+        return;
+    }
+#endif
 
     if (data->scroll) {
         // this text has the scroll enable, so disable wrap
@@ -2656,6 +2708,7 @@ static size_t handle_gui_input_queue(bool* switched_activities)
             *switched_activities = true;
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
             s3pro_publish_camera_hits(NULL);
+            s3pro_set_hold_progress(0);
 #endif
 
             // Unregister the old activity's event handlers
@@ -2763,6 +2816,9 @@ static void gui_task(void* args)
     const TickType_t period = 1000 / GUI_TARGET_FRAMERATE / portTICK_PERIOD_MS;
     TickType_t last_wake = xTaskGetTickCount();
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+    unsigned last_hold_progress = 0;
+#endif
     gui_task_should_run = true;
     gui_task_running = true;
     while (gui_task_should_run) {
@@ -2792,6 +2848,19 @@ static void gui_task(void* args)
             updated = update_updateables();
         }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+        const unsigned hold_progress = __atomic_load_n(&s3pro_hold_progress, __ATOMIC_RELAXED);
+        if (hold_progress != last_hold_progress) {
+            last_hold_progress = hold_progress;
+            if (current_activity && current_activity->selectables) {
+                gui_view_node_t* node = current_activity->selectables->node;
+                if (node->kind == BUTTON && s3pro_hold_allowed(node_get_button_data(node))) {
+                    repaint_node(node);
+                    updated = true;
+                }
+            }
+        }
+#endif
         // Update status bar if required
         S3PRO_GUI_TRACE(6);
         const bool force_redraw = false;
@@ -2837,7 +2906,7 @@ void gui_wheel_click(void)
 {
     if (!idletimer_register_activity(true)) {
         if (gui_click_event == GUI_WHEEL_CLICK_EVENT) {
-            select_action(current_activity);
+            select_action(current_activity, NULL, false);
         }
         esp_event_post(GUI_EVENT, GUI_WHEEL_CLICK_EVENT, NULL, 0, 50 / portTICK_PERIOD_MS);
     }
@@ -2847,7 +2916,7 @@ void gui_front_click(void)
 {
     if (!idletimer_register_activity(true)) {
         if (gui_click_event == GUI_FRONT_CLICK_EVENT) {
-            select_action(current_activity);
+            select_action(current_activity, NULL, false);
         }
         esp_event_post(GUI_EVENT, GUI_FRONT_CLICK_EVENT, NULL, 0, 50 / portTICK_PERIOD_MS);
     }
@@ -2909,6 +2978,7 @@ typedef struct {
     bool has_moved; // too far to count as a tap
     bool is_done; // nothing more to do until released
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+    TickType_t last_sample;
     bool camera_qr;
     uint32_t camera_generation;
     int32_t camera_event;
@@ -2918,7 +2988,11 @@ static touch_press_t touch_press = { 0 };
 
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
 // Discard an interrupted touch without generating a click (camera pause / I2C error).
-void gui_touch_cancel(void) { touch_press = (touch_press_t){ 0 }; }
+void gui_touch_cancel(void)
+{
+    s3pro_set_hold_progress(0);
+    touch_press = (touch_press_t){ 0 };
+}
 
 // HOME unwinds its owning process. Only explicit back/exit events
 // are eligible; never emulate an approval, PIN key, or forced GUI switch.
@@ -3083,7 +3157,15 @@ static void touch_nav_tap(const gui_activity_t* activity, const uint16_t x, cons
     } else if (x > select_to) {
         select_next_right();
     } else {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+        // Carousel navigation may emit a GUI event, but must never dispatch
+        // the selected button of a newly displayed activity.
+        if (!idletimer_register_activity(true) && current_activity == activity && !activity->selectables) {
+            esp_event_post(GUI_EVENT, GUI_FRONT_CLICK_EVENT, NULL, 0, 50 / portTICK_PERIOD_MS);
+        }
+#else
         gui_front_click();
+#endif
     }
 }
 
@@ -3108,7 +3190,7 @@ static void s3pro_camera_touch(const s3pro_camera_hits_t* hits, uint16_t x, uint
     if (!touch_press.is_pressed && pressed) {
         touch_press = (touch_press_t){ .x = x, .y = y, .is_pressed = true,
             .camera_qr = true, .camera_generation = hits->generation,
-            .camera_event = s3pro_camera_event(hits, x, y), .is_done = woke };
+            .camera_event = s3pro_camera_event(hits, x, y), .last_sample = xTaskGetTickCount(), .is_done = woke };
         return;
     }
     if (!touch_press.camera_qr || touch_press.camera_generation != hits->generation) {
@@ -3166,6 +3248,7 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
             .y = y,
             .is_pressed = true,
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+            .last_sample = xTaskGetTickCount(),
             .is_done = woke };
 #else
             .is_done = idletimer_register_activity(true) };
@@ -3189,6 +3272,9 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
     if (current_activity != touch_press.activity) {
         touch_press.node = NULL;
         touch_press.is_done = true;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+        s3pro_set_hold_progress(0);
+#endif
     }
 
     // A press that moves too far from where it started is no longer a tap
@@ -3202,24 +3288,55 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
         // Press continuing - a critical button activates once held long enough
         if (!touch_press.is_done && touch_press.node) {
             touch_press.is_on_node = is_point_in_node(touch_press.node, hit_x, y);
-#ifndef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+            const TickType_t now = xTaskGetTickCount();
+            // Hold-specific cancellation must not affect ordinary navigation taps.
+            if (s3pro_hold_allowed(node_get_button_data(touch_press.node))) {
+                if (now - touch_press.last_sample > pdMS_TO_TICKS(250)
+                    || touch_press.has_moved || !touch_press.is_on_node
+                    || !touch_press.node->is_selected || !touch_press.node->is_active) {
+                    touch_press.is_done = true;
+                    s3pro_set_hold_progress(0);
+                } else if (now - touch_press.start >= pdMS_TO_TICKS(S3PRO_APPROVAL_HOLD_MS)) {
+                    touch_press.is_done = true;
+                    s3pro_set_hold_progress(pdMS_TO_TICKS(S3PRO_APPROVAL_HOLD_MS));
+                    if (!idletimer_register_activity(true) && current_activity == touch_press.activity) {
+                        select_action(current_activity, touch_press.node, true);
+                    } else {
+                        s3pro_set_hold_progress(0);
+                    }
+                } else {
+                    s3pro_set_hold_progress(now - touch_press.start);
+                }
+                touch_press.last_sample = now;
+            }
+#else
             if (touch_press.is_on_node && node_get_button_data(touch_press.node)->is_critical
                 && touch_press.node->is_selected
                 && xTaskGetTickCount() - touch_press.start >= pdMS_TO_TICKS(GUI_TOUCH_LONGPRESS_MS)) {
                 gui_front_click();
                 touch_press.is_done = true;
             }
-#endif // Experimental S3 Pro touch: critical buttons still require a physical press.
+#endif
         }
         return;
     }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+    s3pro_set_hold_progress(0);
+#endif
     // Press released - a tap on a (non-critical) button activates it, while a
     // tap on a screen with nothing to tap may act as prev/select/next
     if (!touch_press.is_done && touch_press.node) {
         if (touch_press.is_on_node && !node_get_button_data(touch_press.node)->is_critical
             && touch_press.node->is_selected) {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+            if (!idletimer_register_activity(true) && current_activity == touch_press.activity) {
+                select_action(current_activity, touch_press.node, false);
+            }
+#else
             gui_front_click();
+#endif
         }
     } else if (!touch_press.is_done && !touch_press.has_moved) {
         touch_nav_tap(touch_press.activity, touch_press.x, touch_press.y);
