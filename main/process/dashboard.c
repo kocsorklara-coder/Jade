@@ -235,7 +235,7 @@ bool select_registered_wallet(const char multisig_names[][NVS_KEY_NAME_MAX_SIZE]
     bool* is_multisig);
 gui_activity_t* make_view_delete_wallet_activity(const char* wallet_name, bool allow_export);
 bool show_multisig_activity(const char* multisig_name, bool is_sorted, uint32_t threshold, size_t num_signers,
-    const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
+    script_variant_t variant, const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
     const uint8_t* wallet_fingerprint, size_t wallet_fingerprint_len, bool initial_confirmation, bool overwriting,
     bool is_valid);
 bool show_descriptor_activity(const char* descriptor_name, const descriptor_data_t* descriptor,
@@ -1227,7 +1227,7 @@ static void handle_registered_wallets(void)
                     const bool initial_confirmation = false;
                     const bool overwriting = false;
                     if (!show_multisig_activity(wallet_name, multisig_data.sorted, multisig_data.threshold,
-                            multisig_data.num_xpubs, signer_details, num_signer_details, master_blinding_key_hex,
+                            multisig_data.num_xpubs, is_valid ? multisig_data.variant : GREEN, signer_details, num_signer_details, master_blinding_key_hex,
                             fingerprint, sizeof(fingerprint), initial_confirmation, overwriting, is_valid)) {
                         // Delete record ?
                         done = offer_delete_registered_wallet(wallet_name, is_multisig);
@@ -2183,7 +2183,52 @@ static void s3pro_show_security_center(void)
         otg_dl ? "USB OTG ROM fuse: Set" : "USB OTG ROM fuse: Clear",
         "Hardware eFuse readout"
     };
-    s3pro_info_page("ROM Download", rom_lines, 4, false);
+    if (!s3pro_info_page("ROM Download", rom_lines, 4, true)) {
+        return;
+    }
+    const char* policy[] = {
+        "TX / message: hold 3 sec",
+        "Or use physical button",
+        "OTA: physical button only",
+        "Other critical: button only"
+    };
+    if (!s3pro_info_page("Approval Policy", policy, 4, true)) {
+        return;
+    }
+    const char* interfaces[] = {
+#ifdef CONFIG_BT_ENABLED
+        "Bluetooth: compiled in",
+#else
+        "Bluetooth: not compiled",
+#endif
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+        "USB CDC: compiled in",
+#else
+        "USB CDC: not configured",
+#endif
+#ifdef CONFIG_DEBUG_MODE
+        "Debug build: YES",
+#else
+        "Debug build: NO",
+#endif
+        "Not a runtime radio check"
+    };
+    if (!s3pro_info_page("Build Security", interfaces, 4, true)) {
+        return;
+    }
+    const char* version_lines[] = { "Running firmware version:", running_app_info.version };
+    if (!s3pro_info_page("Firmware", version_lines, 2, true)) {
+        return;
+    }
+    // ESP-IDF app descriptor ELF digest, not a hash of the signed OTA file.
+    char digest[4][17];
+    const char* digest_lines[] = { digest[0], digest[1], digest[2], digest[3] };
+    for (size_t row = 0; row < 4; ++row) {
+        for (size_t col = 0; col < 8; ++col) {
+            snprintf(&digest[row][col * 2], 3, "%02x", (unsigned)running_app_info.app_elf_sha256[row * 8 + col]);
+        }
+    }
+    s3pro_info_page("App ELF SHA256", digest_lines, 4, false);
 #endif
 }
 
