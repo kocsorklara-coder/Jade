@@ -202,6 +202,10 @@ static void boot_process(void)
         JADE_ABORT();
     }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    twatch_haptic_set_level(storage_get_twatch_prefs() & TWATCH_PREF_HAPTIC_MASK);
+    (void)twatch_rtc_restore(); // a missing or invalid RTC does not block wallet boot
+#endif
     keychain_init_cache();
     display_init(gui_handle);
     const bool create_event_loop = false;

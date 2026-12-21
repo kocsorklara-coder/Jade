@@ -93,7 +93,9 @@ typedef enum {
     GUI_WHEEL_RIGHT_EVENT,
 
     GUI_WHEEL_CLICK_EVENT,
-    GUI_FRONT_CLICK_EVENT
+    GUI_FRONT_CLICK_EVENT,
+    GUI_TWATCH_HOME_EVENT,
+    GUI_TWATCH_BACK_EVENT
 } gui_event_t;
 
 // How should split values be interpreted
@@ -199,6 +201,9 @@ struct view_node_text_scroll_data {
     color_t background_color;
     color_t selected_background_color;
     bool only_when_selected;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    bool adaptive_background; // use current parent color, not a stale theme
+#endif
 
     // is the text moving right?
     bool going_back;
@@ -350,6 +355,13 @@ struct gui_activity_t {
     // the node in it that acts as 'select' (default: the middle third)
     gui_view_node_t* touch_nav_area;
     gui_view_node_t* touch_nav_select_area;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    bool twatch_home_enabled; // Opt-in: caller must safely unwind to the dashboard.
+    bool twatch_home_root; // A crown press here can enter Watch Mode, not in submenus.
+    bool twatch_stealth; // No touch navigation, including generic gestures.
+    bool twatch_nav_vertical; // PIN/numeric row: up, value, down.
+    gui_view_node_t* twatch_nav_back_area; // explicit cancel on settings selectors only
+#endif
 #endif
 };
 
@@ -493,8 +505,31 @@ void gui_next(void);
 void gui_prev(void);
 #ifdef CONFIG_DISPLAY_TOUCH_DIRECT
 void gui_touch_update(uint16_t x, uint16_t y, bool is_pressed);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+void gui_touch_cancel(void);
+void gui_twatch_home_enable(gui_activity_t* activity);
+void gui_twatch_home_enable_root(gui_activity_t* activity);
+bool gui_twatch_crown_seen(void);
+void gui_twatch_scroll_labels(gui_view_node_t* node);
+void gui_twatch_stealth_enable(gui_activity_t* activity);
+void gui_twatch_set_stealth_gate(bool active);
+bool gui_twatch_stealth_gate_active(void);
+void gui_twatch_vertical_nav(gui_activity_t* activity, gui_view_node_t* area);
+void gui_twatch_back_nav(gui_activity_t* activity, gui_view_node_t* area);
+bool gui_twatch_home_begin(unsigned* generation);
+void gui_twatch_home_release(unsigned generation);
+bool gui_twatch_home_pending(void);
+bool gui_twatch_take_home(void);
+unsigned gui_twatch_take_home_mode(void);
+#endif
 void gui_activity_set_touch_nav_area(gui_activity_t* activity, gui_view_node_t* area);
 void gui_activity_set_touch_nav_select_area(gui_activity_t* activity, gui_view_node_t* select_area);
+#endif
+
+#if !defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) || !defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+static inline void gui_twatch_home_enable(gui_activity_t* activity) { (void)activity; }
+static inline bool gui_twatch_home_pending(void) { return false; }
+static inline bool gui_twatch_take_home(void) { return false; }
 #endif
 
 #endif /* GUI_H_ */

@@ -671,6 +671,39 @@ uint8_t storage_get_brightness(void)
     return read_blob_fixed(DEFAULT_NAMESPACE, BRIGHTNESS_FIELD, &brightness, sizeof(brightness)) ? brightness : 0;
 }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+// Separate keys: no changes to the existing wallet/key or GUI flag layouts.
+bool storage_set_twatch_prefs(uint8_t prefs)
+{
+    return store_blob(DEFAULT_NAMESPACE, "tw_prefs_v2", &prefs, sizeof(prefs));
+}
+
+uint8_t storage_get_twatch_prefs(void)
+{
+    uint8_t prefs;
+    if (!read_blob_fixed(DEFAULT_NAMESPACE, "tw_prefs_v2", &prefs, sizeof(prefs))
+        || (prefs & ~TWATCH_PREF_MASK) || (prefs & TWATCH_PREF_HAPTIC_MASK) == 3) {
+        return TWATCH_PREF_DEFAULT;
+    }
+    // Reserved display encoding must not discard the user's other settings.
+    if ((prefs & TWATCH_PREF_DISPLAY_MASK) == TWATCH_PREF_DISPLAY_MASK) {
+        prefs &= ~TWATCH_PREF_DISPLAY_MASK;
+    }
+    return prefs;
+}
+
+bool storage_set_twatch_rtc_sync(uint32_t epoch)
+{
+    return store_blob(DEFAULT_NAMESPACE, "tw_rtc_sync", (const uint8_t*)&epoch, sizeof(epoch));
+}
+
+uint32_t storage_get_twatch_rtc_sync(void)
+{
+    uint32_t epoch = 0;
+    return read_blob_fixed(DEFAULT_NAMESPACE, "tw_rtc_sync", (uint8_t*)&epoch, sizeof(epoch)) ? epoch : 0;
+}
+#endif
+
 bool storage_set_gui_flags(uint8_t gui_flags)
 {
     return store_blob(DEFAULT_NAMESPACE, GUI_FLAGS_FIELD, &gui_flags, sizeof(gui_flags));

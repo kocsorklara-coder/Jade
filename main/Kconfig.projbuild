@@ -172,7 +172,7 @@ menu "Blockstream Jade"
     config DISPLAY_TOUCH_DIRECT
         bool "Tap gui elements directly"
         depends on DISPLAY_TOUCHSCREEN
-        default y if BOARD_TYPE_WS_TOUCH_LCD2 || BOARD_TYPE_WS_TOUCH_LCD35
+        default y if BOARD_TYPE_WS_TOUCH_LCD2 || BOARD_TYPE_WS_TOUCH_LCD35 || BOARD_TYPE_TTGO_TWATCHS3
         default n
         help
             Tapping a button on the screen selects and activates it, rather than
@@ -542,7 +542,8 @@ menu "Blockstream Jade"
             default 135 if BOARD_TYPE_JADE_V1_ANY || BOARD_TYPE_TTGO_TDISPLAY || BOARD_TYPE_M5_STICKC_PLUS || BOARD_TYPE_M5_STICKC_PLUS_2
             default 240 if BOARD_TYPE_M5_FIRE || BOARD_TYPE_M5_BLACK_GRAY || BOARD_TYPE_M5_CORE2
             default 170 if BOARD_TYPE_JADE_V2_ANY || BOARD_TYPE_QEMU_LARGER || BOARD_TYPE_TTGO_TDISPLAYS3
-            default 200 if BOARD_TYPE_M5_CORES3 || BOARD_TYPE_TTGO_TWATCHS3
+            default 240 if BOARD_TYPE_TTGO_TWATCHS3
+            default 200 if BOARD_TYPE_M5_CORES3
             default 222 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
             default 280 if BOARD_TYPE_WS_TOUCH_LCD2 || BOARD_TYPE_WS_TOUCH_LCD35
             default 135

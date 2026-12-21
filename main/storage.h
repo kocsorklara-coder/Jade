@@ -82,6 +82,28 @@ uint16_t storage_get_idle_timeout(void);
 bool storage_set_brightness(uint8_t brightness);
 uint8_t storage_get_brightness(void);
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#define TWATCH_PREF_HAPTIC_MASK 0x03
+#define TWATCH_PREF_HAPTIC_OFF 0
+#define TWATCH_PREF_HAPTIC_SOFT 1
+#define TWATCH_PREF_HAPTIC_NORMAL 2
+#define TWATCH_PREF_BRUSSELS 0x04
+#define TWATCH_PREF_AUTO_WATCH 0x08
+#define TWATCH_PREF_CROWN_TESTED 0x10 // set after a verified physical crown HOME
+// Default for existing V2-V4 preferences: low-brightness watch after 10s.
+// Optional backlight-off and original normal idle behavior.
+#define TWATCH_PREF_DISPLAY_MASK 0x60
+#define TWATCH_PREF_DISPLAY_DIM 0x00
+#define TWATCH_PREF_DISPLAY_OFF 0x20
+#define TWATCH_PREF_DISPLAY_NORMAL 0x40
+#define TWATCH_PREF_MASK 0x7F
+#define TWATCH_PREF_DEFAULT (TWATCH_PREF_HAPTIC_NORMAL | TWATCH_PREF_BRUSSELS)
+bool storage_set_twatch_prefs(uint8_t prefs);
+uint8_t storage_get_twatch_prefs(void);
+bool storage_set_twatch_rtc_sync(uint32_t epoch);
+uint32_t storage_get_twatch_rtc_sync(void);
+#endif
+
 bool storage_set_gui_flags(uint8_t color);
 uint8_t storage_get_gui_flags(void);
 

@@ -76,12 +76,12 @@ extern const color_t TFT_PINK;
 #define JADE_SYMBOLS_16x16_FONT 5
 #define JADE_SYMBOLS_16x32_FONT 6
 #define JADE_SYMBOLS_24x24_FONT 7
+#define TWATCH_CLOCK_FONT 8
 
 void display_init(TaskHandle_t* gui_h);
 bool display_flip_orientation(bool flipped_orientation);
 
-#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) || defined(CONFIG_BOARD_TYPE_M5_CORES3)                                   \
-    || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)
+#if defined(CONFIG_BOARD_TYPE_M5_CORES3) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)
 #define DISPLAY_HAS_TOUCH_NAVBAR 1
 #else
 #define DISPLAY_HAS_TOUCH_NAVBAR 0
@@ -89,7 +89,17 @@ bool display_flip_orientation(bool flipped_orientation);
 
 // Height in pixels of the touch area reserved below the main display for the
 // virtual navigation buttons (or the fixed capacitive strip on the M5 Core2)
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
+#define TOUCH_BUTTON_AREA 0
+#if !defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#error "T-Watch Stealth requires direct touchscreen input."
+#endif
+#if CONFIG_DISPLAY_HEIGHT != 240 || CONFIG_DISPLAY_WIDTH != 240
+#error "T-Watch Stealth needs CONFIG_DISPLAY_HEIGHT=240 and CONFIG_DISPLAY_WIDTH=240. Reconfigure sdkconfig."
+#endif
+#else
 #define TOUCH_BUTTON_AREA 40
+#endif
 
 #if DISPLAY_HAS_TOUCH_NAVBAR
 void display_touch_navbar_redraw(void);

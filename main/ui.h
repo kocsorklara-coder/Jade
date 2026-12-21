@@ -86,6 +86,16 @@ typedef struct {
     gui_view_node_t* text;
 } home_menu_entry_t;
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+typedef struct {
+    gui_view_node_t* time_text;
+    gui_view_node_t* date_text;
+    gui_view_node_t* power_text;
+    gui_view_node_t* battery_icon;
+} twatch_face_nodes_t;
+gui_activity_t* make_twatch_face_activity(twatch_face_nodes_t* nodes, bool has_pin);
+#endif
+
 // Whether QR Frame Guides (box corners) should be shown
 typedef enum { QR_GUIDE_HIDE, QR_GUIDE_SHOW } qr_guide_type_t;
 
@@ -189,6 +199,7 @@ bool await_continueback_activity(
 
 // Updatable label with left/right arrows
 gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** label, gui_view_node_t** item);
+gui_activity_t* make_settings_carousel_activity(const char* title, gui_view_node_t** label, gui_view_node_t** item);
 void update_carousel_highlight_color(const gui_view_node_t* text_label, color_t color, bool repaint);
 
 // Functions for keyboard entry

@@ -87,6 +87,10 @@ extern const unsigned char jade_symbols_16x16[];
 extern const unsigned char jade_symbols_16x32[];
 extern const unsigned char jade_symbols_24x24[];
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#include "fonts/twatch_clock.inc"
+#endif
+
 // Position must match the font constants in display.h
 static const uint8_t* const FONT_DATA[] = {
     tft_DefaultFont, // DEFAULT_FONT
@@ -97,6 +101,9 @@ static const uint8_t* const FONT_DATA[] = {
     jade_symbols_16x16, // JADE_SYMBOLS_16x16_FONT
     jade_symbols_16x32, // JADE_SYMBOLS_16x32_FONT
     jade_symbols_24x24, // JADE_SYMBOLS_24x24_FONT
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    twatch_clock_font, // TWATCH_CLOCK_FONT
+#endif
 };
 
 const color_t TFT_BLACK = 0x0000;
@@ -257,7 +264,15 @@ void display_touch_navbar_redraw(void)
     display_print_in_area("H", CENTER, CENTER, &disp_win_virtual_buttons, 0);
     disp_win_virtual_buttons.x1 = ((CONFIG_DISPLAY_WIDTH / 2) + CONFIG_DISPLAY_OFFSET_X) - (TOUCH_BUTTON_WIDTH / 2);
     disp_win_virtual_buttons.x2 = ((CONFIG_DISPLAY_WIDTH / 2) + CONFIG_DISPLAY_OFFSET_X) + (TOUCH_BUTTON_WIDTH / 2);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    disp_win_virtual_buttons.x1 = CONFIG_DISPLAY_WIDTH / 2 + CONFIG_DISPLAY_OFFSET_X - 34;
+    disp_win_virtual_buttons.x2 = CONFIG_DISPLAY_WIDTH / 2 + CONFIG_DISPLAY_OFFSET_X + 34;
+    display_set_font(UBUNTU16_FONT);
+    display_print_in_area("HOME", CENTER, CENTER, &disp_win_virtual_buttons, 0);
+    display_set_font(JADE_SYMBOLS_16x16_FONT);
+#else
     display_print_in_area("J", CENTER, CENTER, &disp_win_virtual_buttons, 0);
+#endif
     disp_win_virtual_buttons.x1
         = ((CONFIG_DISPLAY_WIDTH - TOUCH_BUTTON_MARGIN) + CONFIG_DISPLAY_OFFSET_X) - TOUCH_BUTTON_WIDTH;
     disp_win_virtual_buttons.x2 = (CONFIG_DISPLAY_WIDTH - TOUCH_BUTTON_MARGIN) + CONFIG_DISPLAY_OFFSET_X;

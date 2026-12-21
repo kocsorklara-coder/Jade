@@ -1,5 +1,6 @@
 #ifndef AMALGAMATED_BUILD
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <freertos/FreeRTOS.h>
@@ -67,6 +68,18 @@ typedef struct {
 static SemaphoreHandle_t gui_mutex = NULL;
 // current activity being drawn on screen
 static gui_activity_t* current_activity = NULL;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#define TWATCH_APPROVAL_HOLD_MS 3000
+#define TWATCH_APPROVAL_SAMPLE_MS 250
+// Protected by gui_mutex. No queued pointers to an activity that might be freed.
+static unsigned twatch_hold_seconds;
+static unsigned twatch_activity_generation;
+static bool twatch_redraw_requested;
+// Atomic request owned by the main/menu task; never queued as a SELECT.
+static unsigned twatch_home_requested;
+static bool twatch_crown_seen;
+static bool twatch_stealth_gate;
+#endif
 // stack of activities that currently exist
 static activity_holder_t* existing_activities = NULL;
 
@@ -206,7 +219,10 @@ static void make_status_bar(void)
     gui_set_align(status_bar.usb_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(status_bar.usb_text, status_parent);
 
-#ifdef CONFIG_BT_ENABLED
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    // Native Jade glyph F is the crossed-out Bluetooth symbol.
+    gui_make_text_font(&status_bar.ble_text, "F", TFT_RED, JADE_SYMBOLS_16x16_FONT);
+#elif defined(CONFIG_BT_ENABLED)
     gui_make_text_font(&status_bar.ble_text, "E", TFT_DARKGREY, JADE_SYMBOLS_16x16_FONT);
 #else
     gui_make_text_font(&status_bar.ble_text, "", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
@@ -235,7 +251,12 @@ gui_event_t gui_get_click_event(void) { return gui_click_event; }
 
 void gui_set_click_event(const bool use_wheel_click)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    (void)use_wheel_click; // the crown is HOME, never a click or virtual wheel
+    gui_click_event = GUI_FRONT_CLICK_EVENT;
+#else
     gui_click_event = use_wheel_click ? GUI_WHEEL_CLICK_EVENT : GUI_FRONT_CLICK_EVENT;
+#endif
 }
 
 color_t gui_get_highlight_color(void) { return gui_highlight_color; }
@@ -256,7 +277,11 @@ void gui_set_highlight_color(const uint8_t theme)
         gui_highlight_color = GUI_BLOCKSTREAM_HIGHTLIGHT_LIGHTGREY;
         break;
     default:
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        gui_highlight_color = 0x2639; // restrained dark amber; white text stays readable
+#else
         gui_highlight_color = GUI_BLOCKSTREAM_HIGHTLIGHT_DEFAULT; // jade green
+#endif
         break;
     }
 }
@@ -587,6 +612,13 @@ static void select_action(gui_activity_t* activity)
     }
     // Must be a button, as only buttons are selectable
     struct view_node_button_data* data = node_get_button_data(current->node);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // The watch's virtual select strip is not a trusted approval button.
+    // Only the validated direct-touch path may post a critical button event.
+    if (data->is_critical || !current->node->is_active) {
+        return;
+    }
+#endif
     if (data->click_event_id != GUI_BUTTON_EVENT_NONE) {
         JADE_ASSERT(current->node->activity == activity);
         const esp_err_t rc = esp_event_post(
@@ -1668,6 +1700,20 @@ void gui_set_text_scroll(gui_view_node_t* node, color_t background_color)
     JADE_ASSERT(node && node->kind == TEXT);
 
     struct view_node_text_data* data = node_get_text_data(node);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // An explicit upstream scroll request takes precedence over the adaptive
+    // menu default, without installing a duplicate callback.
+    if (data->scroll && data->scroll->adaptive_background) {
+        data->scroll->adaptive_background = false;
+        data->scroll->only_when_selected = false;
+        data->scroll->background_color = background_color;
+        data->scroll->selected_background_color = background_color;
+        data->scroll->offset = data->scroll->prev_offset = 0;
+        data->scroll->going_back = false;
+        data->scroll->wait = GUI_SCROLL_WAIT_END;
+        return;
+    }
+#endif
     JADE_ASSERT(!data->scroll); // the node is not already scrolling...
     JADE_ASSERT(!data->noise); // if the node has noise added we will not allow scrolling ...
 
@@ -1697,6 +1743,29 @@ void gui_set_text_scroll_selected(
     data->scroll->background_color = background_color;
     data->scroll->selected_background_color = selected_background_color;
 }
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+// Attach only to already parented nodes. Never animate through noise or
+// a critical button's 3-second countdown. Leave explicit multi-line text alone.
+void gui_twatch_scroll_labels(gui_view_node_t* node)
+{
+    if (!node || !node->activity || (node->kind == BUTTON && node_get_button_data(node)->is_critical)) {
+        return;
+    }
+    if (node->kind == TEXT) {
+        struct view_node_text_data* data = node_get_text_data(node);
+        if (!data->noise && !data->scroll && !strchr(data->text, '\n')
+            && data->font != JADE_SYMBOLS_16x16_FONT && data->font != JADE_SYMBOLS_24x24_FONT
+            && data->font != JADE_SYMBOLS_16x32_FONT) {
+            gui_set_text_scroll(node, TFT_BLACK);
+            data->scroll->adaptive_background = true;
+        }
+    }
+    for (gui_view_node_t* child = node->child; child; child = child->sibling) {
+        gui_twatch_scroll_labels(child);
+    }
+}
+#endif
 
 void gui_set_text_noise(gui_view_node_t* node, color_t background_color)
 {
@@ -1729,6 +1798,13 @@ static void update_text_node_text(gui_view_node_t* node, const char* text)
     JADE_ASSERT(text);
 
     struct view_node_text_data* data = node_get_text_data(node);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (data->scroll && data->scroll->adaptive_background && strcmp(data->text, text)) {
+        data->scroll->offset = data->scroll->prev_offset = 0;
+        data->scroll->going_back = false;
+        data->scroll->wait = GUI_SCROLL_WAIT_END;
+    }
+#endif
     const size_t text_length = strlen(text);
     const size_t old_length = strlen(data->text);
     if (text_length <= old_length) {
@@ -1892,6 +1968,16 @@ static void render_button(gui_view_node_t* node)
             cs->x1, cs->y1, cs->x2 - cs->x1, cs->y2 - cs->y1, node->is_selected ? data->selected_color : data->color);
     }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // Render a countdown without changing the button's label or authorization.
+    if (node->is_selected && data->is_critical && twatch_hold_seconds) {
+        const char* text = twatch_hold_seconds == 3 ? "3" : twatch_hold_seconds == 2 ? "2" : "1";
+        display_set_font(GUI_DEFAULT_FONT);
+        _fg = TFT_BLACK;
+        display_print_in_area(text, CENTER, CENTER, cs, false);
+        return;
+    }
+#endif
     // Draw any children directly over the current node
     if (node->child) {
         render_node(node->child, cs);
@@ -2029,6 +2115,31 @@ static inline int resolve_valign(int y, enum gui_vertical_align valign)
     return y;
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+static color_t twatch_label_background(const gui_view_node_t* node)
+{
+    for (gui_view_node_t* parent = node->parent; parent; parent = parent->parent) {
+        if (parent->kind == FILL) {
+            const struct view_node_fill_data* fill = node_get_fill_data(parent);
+            if (fill->fill_type == FILL_HIGHLIGHT) {
+                return gui_get_highlight_color();
+            }
+            if (fill->fill_type == FILL_QR) {
+                return gui_get_qrcode_color();
+            }
+            return parent->is_selected ? fill->selected_color : fill->color;
+        }
+        if (parent->kind == BUTTON) {
+            const struct view_node_button_data* button = node_get_button_data(parent);
+            if (parent->is_selected || button->color != button->selected_color) {
+                return parent->is_selected ? button->selected_color : button->color;
+            }
+        }
+    }
+    return TFT_BLACK;
+}
+#endif
+
 // render a text node to screen in the window constrained by cs
 static void render_text(gui_view_node_t* node)
 {
@@ -2045,9 +2156,19 @@ static void render_text(gui_view_node_t* node)
         const int prev_x = can_fit ? resolve_halign(0, data->halign) : -(int)data->scroll->prev_offset;
         const int x = can_fit ? resolve_halign(0, data->halign) : -(int)data->scroll->offset;
 
-        // set the foreground color to the "background color" to remove the previous string
-        _fg = node->is_selected ? data->scroll->selected_background_color : data->scroll->background_color;
-        display_print_in_area(data->text, prev_x, resolve_valign(0, data->valign), cs, false);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (data->scroll->adaptive_background) {
+            // Clear exactly this label's content rectangle, preserving row
+            // separators, icons and adjoining touch targets.
+            display_fill_rect(cs->x1, cs->y1, cs->x2 - cs->x1, cs->y2 - cs->y1,
+                twatch_label_background(node));
+        } else
+#endif
+        {
+            // set the foreground color to the "background color" to remove the previous string
+            _fg = node->is_selected ? data->scroll->selected_background_color : data->scroll->background_color;
+            display_print_in_area(data->text, prev_x, resolve_valign(0, data->valign), cs, false);
+        }
 
         // and now we write the new one using the correct color
         _fg = node->is_selected ? data->selected_color : data->color;
@@ -2364,6 +2485,17 @@ static void free_activities(activity_holder_t* to_free)
     }
 }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+static void twatch_ble_status_icon(bool enabled, bool connected, char glyph[2], color_t* color)
+{
+    // A disconnected/disabled stack can transiently retain its connection
+    // flag during teardown. The radio being disabled takes precedence.
+    glyph[0] = !enabled ? 'F' : connected ? 'Q' : 'E';
+    glyph[1] = '\0';
+    *color = !enabled ? TFT_RED : connected ? TFT_GREEN : TFT_WHITE;
+}
+#endif
+
 // update the status bar
 static bool update_status_bar(const bool force_redraw)
 {
@@ -2377,7 +2509,11 @@ static bool update_status_bar(const bool force_redraw)
     // NOTE: we use the internal 'update_text_node_text()' method here
     // since we don't want to redraw each update individually, but rather
     // capture in a single repaint after all nodes are updated.
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    if (force_redraw || (status_bar.battery_update_counter % 10) == 0) {
+#else
     if ((status_bar.battery_update_counter % 10) == 0) {
+#endif
 #ifdef CONFIG_BT_ENABLED
         const bool new_ble = ble_enabled();
         const bool new_ble_connected = ble_connected();
@@ -2390,8 +2526,16 @@ static bool update_status_bar(const bool force_redraw)
             status_bar.last_ble_val = new_ble;
             status_bar.last_ble_connected = new_ble_connected;
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+            char glyph[2];
+            color_t color;
+            twatch_ble_status_icon(new_ble, new_ble_connected, glyph, &color);
+            update_text_node_text(status_bar.ble_text, glyph);
+            gui_set_color(status_bar.ble_text, color);
+#else
             update_text_node_text(status_bar.ble_text, new_ble_connected ? "Q" : "E");
             gui_set_color(status_bar.ble_text, new_ble_connected ? TFT_WHITE : TFT_DARKGREY);
+#endif
             status_bar.updated = true;
         }
 
@@ -2493,6 +2637,11 @@ static size_t handle_gui_input_queue(bool* switched_activities)
 
             // Set the current_activity to the new one, and render it
             current_activity = job->new_activity;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            ++twatch_activity_generation;
+            twatch_hold_seconds = 0;
+            twatch_redraw_requested = false;
+#endif
 
             // If passed a 'to_free' list, free these activities now.
             // This does not really need to be protected by the semaphore - however we want to
@@ -2609,6 +2758,15 @@ static void gui_task(void* args)
             updated = update_updateables();
         }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (twatch_redraw_requested) {
+            twatch_redraw_requested = false;
+            if (current_activity && current_activity->root_node && !switched_activities) {
+                repaint_node(current_activity->root_node);
+                updated = true;
+            }
+        }
+#endif
         // Update status bar if required
         const bool force_redraw = false;
         if (update_status_bar(force_redraw) || updated || jobs_handled) {
@@ -2648,23 +2806,143 @@ static void gui_task(void* args)
 // TODO: different functions for different types of click
 void gui_wheel_click(void)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (!gui_mutex || xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(40)) != pdTRUE) {
+        return;
+    }
+    const bool critical = current_activity && current_activity->selectables
+        && node_get_button_data(current_activity->selectables->node)->is_critical;
+    if (!critical && !idletimer_register_activity(true) && current_activity) {
+        if (gui_click_event == GUI_WHEEL_CLICK_EVENT) {
+            select_action(current_activity);
+        }
+        (void)esp_event_post(GUI_EVENT, GUI_WHEEL_CLICK_EVENT, NULL, 0, 0);
+    }
+    xSemaphoreGive(gui_mutex);
+#else
     if (!idletimer_register_activity(true)) {
         if (gui_click_event == GUI_WHEEL_CLICK_EVENT) {
             select_action(current_activity);
         }
         esp_event_post(GUI_EVENT, GUI_WHEEL_CLICK_EVENT, NULL, 0, 50 / portTICK_PERIOD_MS);
     }
+#endif
 }
 
 void gui_front_click(void)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (!gui_mutex || xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(40)) != pdTRUE) {
+        return;
+    }
+    const bool critical = current_activity && current_activity->selectables
+        && node_get_button_data(current_activity->selectables->node)->is_critical;
+    if (!critical && !idletimer_register_activity(true) && current_activity) {
+        if (gui_click_event == GUI_FRONT_CLICK_EVENT) {
+            select_action(current_activity);
+        }
+        (void)esp_event_post(GUI_EVENT, GUI_FRONT_CLICK_EVENT, NULL, 0, 0);
+    }
+    xSemaphoreGive(gui_mutex);
+#else
     if (!idletimer_register_activity(true)) {
         if (gui_click_event == GUI_FRONT_CLICK_EVENT) {
             select_action(current_activity);
         }
         esp_event_post(GUI_EVENT, GUI_FRONT_CLICK_EVENT, NULL, 0, 50 / portTICK_PERIOD_MS);
     }
+#endif
 }
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+void gui_twatch_home_enable(gui_activity_t* activity)
+{
+    JADE_ASSERT(activity);
+    __atomic_store_n(&activity->twatch_home_enabled, true, __ATOMIC_RELEASE);
+}
+
+void gui_twatch_home_enable_root(gui_activity_t* activity)
+{
+    JADE_ASSERT(activity);
+    activity->twatch_home_root = true;
+    gui_twatch_home_enable(activity);
+}
+
+void gui_twatch_set_stealth_gate(bool active)
+{
+    __atomic_store_n(&twatch_stealth_gate, active, __ATOMIC_RELEASE);
+}
+
+bool gui_twatch_stealth_gate_active(void)
+{
+    return __atomic_load_n(&twatch_stealth_gate, __ATOMIC_ACQUIRE);
+}
+
+void gui_twatch_stealth_enable(gui_activity_t* activity)
+{
+    JADE_ASSERT(activity);
+    activity->twatch_stealth = true;
+    gui_twatch_home_enable(activity);
+}
+
+void gui_twatch_vertical_nav(gui_activity_t* activity, gui_view_node_t* area)
+{
+    JADE_ASSERT(activity && area);
+    JADE_SEMAPHORE_TAKE(gui_mutex);
+    activity->touch_nav_area = area;
+    activity->twatch_nav_vertical = true;
+    JADE_SEMAPHORE_GIVE(gui_mutex);
+}
+
+bool gui_twatch_home_begin(unsigned* generation)
+{
+    JADE_ASSERT(generation);
+    if (!gui_mutex || xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(180)) != pdTRUE) {
+        return false;
+    }
+    const bool woke = idletimer_register_activity(true);
+    const bool allowed = !woke && current_activity
+        && __atomic_load_n(&current_activity->twatch_home_enabled, __ATOMIC_ACQUIRE);
+    *generation = twatch_activity_generation;
+    xSemaphoreGive(gui_mutex);
+    return allowed;
+}
+
+void gui_twatch_home_release(unsigned generation)
+{
+    if (!gui_mutex || xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(180)) != pdTRUE) {
+        return;
+    }
+    // A held finger must not navigate a new activity that appeared meanwhile.
+    if (generation == twatch_activity_generation && current_activity
+        && __atomic_load_n(&current_activity->twatch_home_enabled, __ATOMIC_ACQUIRE)
+        && !idletimer_register_activity(true)) {
+        // First pending request wins, so a second press cannot turn a menu
+        // unwind into an immediate watch-mode transition.
+        __atomic_store_n(&twatch_crown_seen, true, __ATOMIC_RELEASE);
+        unsigned expected = 0;
+        (void)__atomic_compare_exchange_n(&twatch_home_requested, &expected,
+            current_activity->twatch_home_root ? 2 : 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    xSemaphoreGive(gui_mutex);
+}
+
+bool gui_twatch_crown_seen(void)
+{
+    return __atomic_load_n(&twatch_crown_seen, __ATOMIC_ACQUIRE);
+}
+
+bool gui_twatch_home_pending(void)
+{
+    return __atomic_load_n(&twatch_home_requested, __ATOMIC_ACQUIRE);
+}
+
+unsigned gui_twatch_take_home_mode(void)
+{
+    return __atomic_exchange_n(&twatch_home_requested, 0, __ATOMIC_ACQ_REL);
+}
+bool gui_twatch_take_home(void) { return gui_twatch_take_home_mode() != 0; }
+#endif
 
 void select_next_right(void)
 {
@@ -2721,6 +2999,11 @@ typedef struct {
     bool is_on_node; // still over 'node'
     bool has_moved; // too far to count as a tap
     bool is_done; // nothing more to do until released
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    unsigned generation;
+    TickType_t last_sample;
+    uint16_t last_x, last_y;
+#endif
 } touch_press_t;
 static touch_press_t touch_press = { 0 };
 
@@ -2772,8 +3055,25 @@ void gui_activity_set_touch_nav_select_area(gui_activity_t* activity, gui_view_n
     activity->touch_nav_select_area = select_area;
 }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+void gui_twatch_back_nav(gui_activity_t* activity, gui_view_node_t* area)
+{
+    JADE_ASSERT(activity && area);
+    activity->twatch_nav_back_area = area;
+}
+#endif
+
 static void touch_nav_tap(const gui_activity_t* activity, const uint16_t x, const uint16_t y)
 {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    if (activity && !activity->twatch_stealth && !activity->selectables && activity->twatch_nav_back_area
+        && is_point_in_node(activity->twatch_nav_back_area, x, y)) {
+        if (!idletimer_register_activity(true)) {
+            (void)esp_event_post(GUI_EVENT, GUI_TWATCH_BACK_EVENT, NULL, 0, 0);
+        }
+        return;
+    }
+#endif
     if (!activity || activity->selectables || !activity->touch_nav_area
         || !is_point_in_node(activity->touch_nav_area, x, y)) {
         return;
@@ -2792,6 +3092,30 @@ static void touch_nav_tap(const gui_activity_t* activity, const uint16_t x, cons
     // NOTE: gui_prev()/gui_next() swap when the display is flipped, to follow the
     // physical sides of the device, while taps are mapped to where the gui is
     // drawn - so use select_prev_left()/select_next_right() directly
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    if (activity->twatch_stealth) {
+        return;
+    }
+    if (!idletimer_register_activity(true)) {
+        int32_t event;
+        if (activity->twatch_nav_vertical) {
+            const uint16_t height = area->y2 - area->y1;
+            // Up/down touch corresponds to the existing +/- wheel handlers.
+            event = y < area->y1 + height / 4 ? GUI_WHEEL_RIGHT_EVENT
+                : y >= area->y2 - height / 4 ? GUI_WHEEL_LEFT_EVENT : GUI_FRONT_CLICK_EVENT;
+        } else {
+            // Carousel arrows flank the central value. Selecting is limited
+            // to the middle half, never a swipe or an arrow tap.
+            if (!select_area) {
+                select_from = area->x1 + (area->x2 - area->x1) / 4;
+                select_to = area->x2 - (area->x2 - area->x1) / 4;
+            }
+            event = x < select_from ? GUI_WHEEL_LEFT_EVENT
+                : x > select_to ? GUI_WHEEL_RIGHT_EVENT : GUI_FRONT_CLICK_EVENT;
+        }
+        (void)esp_event_post(GUI_EVENT, event, NULL, 0, 0);
+    }
+#else
     if (x < select_from) {
         select_prev_left();
     } else if (x > select_to) {
@@ -2799,6 +3123,7 @@ static void touch_nav_tap(const gui_activity_t* activity, const uint16_t x, cons
     } else {
         gui_front_click();
     }
+#endif
 }
 
 // Called on every touchscreen poll with the current touch state - 'is_pressed'
@@ -2807,6 +3132,191 @@ static void touch_nav_tap(const gui_activity_t* activity, const uint16_t x, cons
 // The touch x keeps the physical sides of the screen, as the virtual buttons
 // want, so it is mirrored when the display is flipped, to act on what is drawn
 // under the finger.
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+// Only the touchscreen task changes this flag. A read error must not be
+// interpreted as a lift followed by a new press while the finger stays down.
+static bool twatch_touch_blocked;
+
+static void twatch_set_countdown(unsigned seconds)
+{
+    if (twatch_hold_seconds != seconds) {
+        twatch_hold_seconds = seconds;
+        twatch_redraw_requested = true;
+    }
+}
+
+void gui_touch_cancel(void)
+{
+    twatch_touch_blocked = true;
+    if (gui_mutex && xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(40)) == pdTRUE) {
+        twatch_set_countdown(0);
+        touch_press = (touch_press_t){ 0 };
+        xSemaphoreGive(gui_mutex);
+    }
+}
+
+// Critical dispatch is deliberately separate from gui_front_click. The caller
+// holds gui_mutex, and activity/node identity is checked again immediately
+// before posting. No pointer is retained by the asynchronous event itself.
+static void twatch_post_touch_button(gui_view_node_t* node, bool held)
+{
+    if (!current_activity || !node || node->activity != current_activity || !node->is_active
+        || !node->is_selected || !current_activity->selectables
+        || current_activity->selectables->node != node) {
+        return;
+    }
+    const struct view_node_button_data* data = node_get_button_data(node);
+    if (data->click_event_id == GUI_BUTTON_EVENT_NONE || (data->is_critical && !held)) {
+        return;
+    }
+    // Fail closed on a full event queue.
+    if (data->is_critical || gui_click_event == GUI_FRONT_CLICK_EVENT) {
+        const esp_err_t posted = esp_event_post(GUI_BUTTON_EVENT, data->click_event_id, &data->args, sizeof(void*), 0);
+        if (held && posted == ESP_OK) {
+            twatch_haptic_confirm(); // acknowledged input; not proof of transaction success
+        }
+    }
+    if (!data->is_critical) {
+        (void)esp_event_post(GUI_EVENT, GUI_FRONT_CLICK_EVENT, NULL, 0, 0);
+    }
+}
+
+void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
+{
+    const TickType_t sample_time = xTaskGetTickCount();
+    if (!gui_mutex || xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(180)) != pdTRUE) {
+        twatch_touch_blocked = true;
+        return;
+    }
+    const uint16_t hit_x = gui_orientation_flipped ? CONFIG_DISPLAY_WIDTH - 1 - x : x;
+    const TickType_t now = sample_time;
+
+    if (xTaskGetTickCount() - sample_time > pdMS_TO_TICKS(TWATCH_APPROVAL_SAMPLE_MS)) {
+        twatch_touch_blocked = true;
+    }
+    if (twatch_touch_blocked) {
+        twatch_set_countdown(0);
+        touch_press = (touch_press_t){ 0 };
+        if (!is_pressed) {
+            twatch_touch_blocked = false;
+        }
+        goto done;
+    }
+    if (current_activity && current_activity->twatch_stealth) {
+        // On the disguised clock a tap is wake-only, no GUI events or hold.
+        if (is_pressed && !touch_press.is_pressed) {
+            (void)idletimer_register_activity(true);
+        }
+        touch_press = (touch_press_t){ .is_pressed = is_pressed, .is_done = true };
+        goto done;
+    }
+    if (is_pressed && !touch_press.is_pressed) {
+        // A wake-only tap must not also select/approve anything.
+        const bool woke = idletimer_register_activity(true);
+        touch_press = (touch_press_t){ .activity = current_activity, .generation = twatch_activity_generation,
+            .start = now, .last_sample = now, .x = hit_x, .y = y,
+            .last_x = hit_x, .last_y = y, .is_pressed = true, .is_done = woke };
+        if (!woke) {
+            touch_press.node = find_node_at_point(current_activity, hit_x, y);
+            if (touch_press.node || (current_activity && current_activity->touch_nav_area
+                    && is_point_in_node(current_activity->touch_nav_area, hit_x, y))
+                || (current_activity && current_activity->twatch_nav_back_area
+                    && is_point_in_node(current_activity->twatch_nav_back_area, hit_x, y))) {
+                twatch_haptic_click();
+            }
+            touch_press.is_on_node = touch_press.node != NULL;
+            if (touch_press.node && !touch_press.node->is_selected) {
+                // Update selection without queuing a node pointer while holding gui_mutex.
+                selectable_t* const begin = current_activity->selectables;
+                selectable_t* item = begin;
+                do {
+                    set_tree_selection(item->node, item->node == touch_press.node);
+                    if (item->node == touch_press.node) {
+                        current_activity->selectables = item;
+                    }
+                    item = item->next;
+                } while (item != begin);
+                twatch_redraw_requested = true;
+            }
+            if (touch_press.node && node_get_button_data(touch_press.node)->is_critical) {
+                twatch_set_countdown(3);
+            }
+        }
+        goto done;
+    }
+    if (!touch_press.is_pressed) {
+        goto done;
+    }
+
+    if (touch_press.generation != twatch_activity_generation || touch_press.activity != current_activity) {
+        touch_press.node = NULL;
+        touch_press.is_done = true;
+    }
+    if (is_pressed && (hit_x > touch_press.x + GUI_TOUCH_DELTA || hit_x + GUI_TOUCH_DELTA < touch_press.x
+            || y > touch_press.y + GUI_TOUCH_DELTA || y + GUI_TOUCH_DELTA < touch_press.y)) {
+        touch_press.has_moved = true;
+    }
+    if (is_pressed) {
+        touch_press.last_x = hit_x;
+        touch_press.last_y = y;
+    }
+    if (is_pressed && !touch_press.is_done && touch_press.node) {
+        gui_view_node_t* const node = touch_press.node;
+        touch_press.is_on_node = is_point_in_node(node, hit_x, y);
+        if (node_get_button_data(node)->is_critical) {
+            if (now - touch_press.last_sample > pdMS_TO_TICKS(TWATCH_APPROVAL_SAMPLE_MS)
+                || touch_press.has_moved || !touch_press.is_on_node || !node->is_active || !node->is_selected) {
+                touch_press.is_done = true;
+                twatch_set_countdown(0);
+            } else if (now - touch_press.start >= pdMS_TO_TICKS(TWATCH_APPROVAL_HOLD_MS)) {
+                touch_press.is_done = true; // once per press, even if posting fails
+                twatch_set_countdown(0);
+                if (!idletimer_register_activity(true)) {
+                    twatch_post_touch_button(node, true);
+                }
+            } else {
+                const uint32_t elapsed_ms = pdTICKS_TO_MS(now - touch_press.start);
+                twatch_set_countdown(3 - elapsed_ms / 1000);
+            }
+        }
+        touch_press.last_sample = now;
+    }
+    if (!is_pressed) {
+        twatch_set_countdown(0);
+        if (!touch_press.is_done && !touch_press.has_moved) {
+            if (touch_press.node && touch_press.is_on_node
+                && !node_get_button_data(touch_press.node)->is_critical) {
+                if (!idletimer_register_activity(true)) {
+                    twatch_post_touch_button(touch_press.node, false);
+                }
+            } else if (!touch_press.node && current_activity && !current_activity->selectables) {
+                // The carousel/entry helpers need raw GUI events, not button events.
+                touch_nav_tap(current_activity, touch_press.x, touch_press.y);
+            }
+        } else if (!touch_press.is_done && touch_press.has_moved && !touch_press.node
+            && current_activity && !current_activity->selectables && current_activity->touch_nav_area
+            && !current_activity->twatch_nav_vertical && !current_activity->twatch_stealth) {
+            const bool root = current_activity->twatch_home_root;
+            const gui_view_node_t* const swipe_area = root ? current_activity->root_node
+                                                          : current_activity->touch_nav_area;
+            const int dx = (int)touch_press.last_x - touch_press.x;
+            const int dy = (int)touch_press.last_y - touch_press.y;
+            // A whole-content swipe on the root carousel, including the
+            // footer. More sensitive than other selectors, but never a tap.
+            const bool horizontal = root ? abs(dx) >= 30 && 2 * abs(dx) >= 3 * abs(dy)
+                                         : abs(dx) >= 40 && abs(dx) >= 2 * abs(dy);
+            if (swipe_area && horizontal && is_point_in_node(swipe_area, touch_press.x, touch_press.y)
+                && is_point_in_node(swipe_area, touch_press.last_x, touch_press.last_y)
+                && !idletimer_register_activity(true)) {
+                (void)esp_event_post(GUI_EVENT, dx < 0 ? GUI_WHEEL_RIGHT_EVENT : GUI_WHEEL_LEFT_EVENT, NULL, 0, 0);
+            }
+        }
+        touch_press = (touch_press_t){ 0 };
+    }
+done:
+    xSemaphoreGive(gui_mutex);
+}
+#else
 void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
 {
     const uint16_t hit_x = gui_orientation_flipped ? CONFIG_DISPLAY_WIDTH - x : x;
@@ -2873,6 +3383,7 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
     }
     touch_press = (touch_press_t){ 0 };
 }
+#endif // CONFIG_BOARD_TYPE_TTGO_TWATCHS3
 #endif // CONFIG_DISPLAY_TOUCH_DIRECT
 
 // Set the item to be initially selected when the activity is activated/switched-to
@@ -3058,6 +3569,36 @@ bool gui_activity_wait_event(gui_activity_t* activity, const char* event_base, u
     // register it so that it gets removed when the activity is swapped out
     gui_activity_register_event(activity, event_base, event_id, sync_wait_event_handler, wait_event_data);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // HOME is an out-of-band request: never post it to a shared event queue,
+    // where it could become stale or be mistaken for an approval. Only opt-in
+    // menu waits can receive it. Keep the existing event registration intact.
+    if (!max_wait && trigger_event_id && event_id == ESP_EVENT_ANY_ID
+        && __atomic_load_n(&activity->twatch_home_enabled, __ATOMIC_ACQUIRE)
+        && (event_base == GUI_BUTTON_EVENT || event_base == GUI_EVENT)) {
+        while (true) {
+            if (gui_twatch_home_pending()) {
+                if (trigger_event_base) {
+                    *trigger_event_base = event_base;
+                }
+                *trigger_event_id = event_base == GUI_BUTTON_EVENT ? BTN_TWATCH_HOME : GUI_TWATCH_HOME_EVENT;
+                if (trigger_event_data) {
+                    *trigger_event_data = NULL;
+                }
+                return true;
+            }
+            const esp_err_t result = sync_wait_event(wait_event_data, trigger_event_base, trigger_event_id,
+                trigger_event_data, pdMS_TO_TICKS(100));
+            if (gui_twatch_home_pending()) {
+                continue;
+            }
+            if (result != ESP_NO_EVENT) {
+                return result == ESP_OK;
+            }
+        }
+    }
+#endif
+
     // immediately start waiting
     const esp_err_t ret
         = sync_wait_event(wait_event_data, trigger_event_base, trigger_event_id, trigger_event_data, max_wait);
@@ -3114,6 +3655,15 @@ gui_activity_t* gui_display_splash(void)
 
     // Blank screen while awaiting attestation data upload
     if (!gui_awaiting_attestation_data()) {
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        gui_make_text_font(&splash_node, "Jade DIY", TFT_WHITE, DEJAVU24_FONT);
+        gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(splash_node, act->root_node);
+#ifdef CONFIG_DISPLAY_TOUCH_DIRECT
+        gui_activity_set_touch_nav_area(act, act->root_node);
+        gui_activity_set_touch_nav_select_area(act, act->root_node);
+#endif
+#else
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         Picture* const pic = get_picture(splashstart, splashend);
         gui_make_picture(&splash_node, pic);
@@ -3122,6 +3672,7 @@ gui_activity_t* gui_display_splash(void)
 #endif
         gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
         gui_set_parent(splash_node, act->root_node);
+#endif
     }
 
     // set the current activity and draw it on screen

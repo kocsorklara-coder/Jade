@@ -36,6 +36,11 @@ if(CONFIG_LOG_WIFI)
     list(APPEND extra_priv_requires "esp_wifi")
 endif()
 
+# T-Watch diagnostics use esp_psram.h on ESP-IDF 5.5.x.
+if(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
+    list(APPEND extra_priv_requires "esp_psram")
+endif()
+
 idf_component_register(SRC_DIRS "."
                                 "attestation"
                                 "fonts"
