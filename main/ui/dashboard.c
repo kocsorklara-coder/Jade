@@ -286,6 +286,10 @@ gui_activity_t* make_startup_options_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "Factory Reset", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_RESET },
         { .txt = "Blind Oracle", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PINSERVER }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        ,
+        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_BOOT_SECURITY_CENTER }
+#endif
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         // Legal screens only apply to official Jade hw
         ,
@@ -303,7 +307,11 @@ gui_activity_t* make_uninitialised_settings_activity(void)
     btn_data_t menubtns[]
         = { { .txt = "Temporary Signer", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_TEMPORARY_WALLET_LOGIN },
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+              { .txt = "microSD", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
+#else
               { .txt = "USB Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
+#endif
 #endif
               { .txt = "BIP39 Passphrase", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP39_PASSPHRASE },
               { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS } };
@@ -332,7 +340,11 @@ gui_activity_t* make_unlocked_settings_activity(void)
     btn_data_t menubtns[] = { { .txt = "Wallet", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET },
         { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE },
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        { .txt = "microSD", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
+#else
         { .txt = "USB Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
+#endif
 #endif
         { .txt = "Authentication", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_AUTHENTICATION } };
 
@@ -357,6 +369,15 @@ gui_activity_t* make_usbstorage_settings_activity(const bool unlocked)
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    btn_data_t menubtns[] = {
+        { .txt = "Card Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_INFO },
+        { .txt = "How to Use", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_HELP },
+        { .txt = "Sign PSBT", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_SIGN },
+        { .txt = "Export Xpub", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_EXPORT_XPUB },
+    };
+    return make_menu_activity("microSD", hdrbtns, 2, menubtns, unlocked ? 4 : 2);
+#else
     btn_data_t menubtns[] = {
         { .txt = "Firmware Upgrade", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_FW },
         { .txt = "Sign", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_SIGN },
@@ -364,6 +385,7 @@ gui_activity_t* make_usbstorage_settings_activity(const bool unlocked)
     };
 
     return make_menu_activity("USB Storage", hdrbtns, 2, menubtns, unlocked ? 3 : 1);
+#endif
 }
 
 #endif
@@ -425,7 +447,7 @@ gui_activity_t* make_display_settings_activity(void)
     // NOTE: Jade v1.1's do not support Flip Orientation because of issues with screen offsets
 #if defined(CONFIG_BOARD_TYPE_JADE_V2_ANY) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2)                                 \
     || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35) || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY)                           \
-    || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+    || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2) || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
     btn_data_t menubtns[]
         = { { .txt = "Display Brightness", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_BRIGHTNESS },
               { .txt = "Flip Orientation", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_ORIENTATION },
@@ -616,6 +638,17 @@ gui_activity_t* make_view_delete_wallet_activity(const char* wallet_name, const 
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    if (allow_export) {
+        btn_data_t exportbtns[] = {
+            { .txt = "Details", .font = GUI_DEFAULT_FONT, .ev_id = BTN_VIEW_WALLET },
+            { .txt = "Export QR", .font = GUI_DEFAULT_FONT, .ev_id = BTN_EXPORT_WALLET },
+            { .txt = "Export Descriptor SD", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_EXPORT_MULTISIG_SD },
+            { .txt = "Delete", .font = GUI_DEFAULT_FONT, .ev_id = BTN_DELETE_WALLET }
+        };
+        return make_menu_activity(wallet_name, hdrbtns, 2, exportbtns, 4);
+    }
+#endif
     btn_data_t menubtns[] = { { .txt = "Details", .font = GUI_DEFAULT_FONT, .ev_id = BTN_VIEW_WALLET },
         { .txt = "Delete", .font = GUI_DEFAULT_FONT, .ev_id = BTN_DELETE_WALLET },
         { .txt = "Delete", .font = GUI_DEFAULT_FONT, .ev_id = BTN_DELETE_WALLET } };
@@ -652,6 +685,11 @@ gui_activity_t* make_info_activity(const char* fw_version)
 
     btn_data_t menubtns[] = { { .content = splitfw, .ev_id = BTN_SETTINGS_INFO_FWVERSION },
         { .txt = "Device Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        ,
+        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_SECURITY_CENTER },
+        { .txt = "Diagnostics", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_DIAGNOSTICS }
+#endif
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         // Legal screens only apply to official Jade hw
         ,
@@ -674,7 +712,11 @@ gui_activity_t* make_device_info_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "MAC Address", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_MAC },
 #ifdef CONFIG_HAS_BATTERY
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        { .txt = "Power Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_BATTERY },
+#else
         { .txt = "Battery Volts", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_BATTERY },
+#endif
 #endif
         { .txt = "Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_STORAGE } };
 
