@@ -261,7 +261,9 @@ gui_activity_t* make_confirm_mnemonic_word_activity(gui_view_node_t** text_box, 
 
             gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 25, 50, 25);
             gui_set_parent(hsplit, node);
-
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            gui_activity_set_touch_nav_area(act, hsplit);
+#endif
             gui_make_text_font(&node, "H", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
             gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
             gui_set_parent(node, hsplit);

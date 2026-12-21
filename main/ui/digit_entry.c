@@ -156,6 +156,9 @@ static void update_digit_node(digit_entry_t* digit_entry, uint8_t i)
         gui_update_text(digit_entry->digit_nodes[i].down_arrow_node, "");
         break;
     case SELECTED:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        gui_twatch_vertical_nav(digit_entry->activity, digit_entry->digit_nodes[i].fill_node);
+#endif
         gui_set_color(digit_entry->digit_nodes[i].fill_node, gui_get_highlight_color());
         gui_set_borders(digit_entry->digit_nodes[i].fill_node, gui_get_highlight_color(), 2, GUI_BORDER_ALL);
         gui_update_text(digit_entry->digit_nodes[i].up_arrow_node, "K");

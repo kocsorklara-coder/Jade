@@ -100,6 +100,9 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
     node = make_home_screen_panel_item(gui_get_highlight_color(), selected_entry);
     gui_set_borders(node, TFT_BLACK, 4, GUI_BORDER_RIGHT);
     gui_set_parent(node, hsplit);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_scroll_labels(selected_entry->text);
+#endif
 #ifdef CONFIG_DISPLAY_TOUCH_DIRECT
     // A tap on the selected item opens it, a tap on the next item moves on
     gui_activity_set_touch_nav_area(act, hsplit);
@@ -110,6 +113,9 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
     node = make_home_screen_panel_item(GUI_BLOCKSTREAM_UNHIGHTLIGHTED_DEFAULT, next_entry);
     gui_set_borders(node, TFT_BLACK, 6, GUI_BORDER_LEFT);
     gui_set_parent(node, hsplit);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_scroll_labels(next_entry->text);
+#endif
 
     // Footer, three labels - status light + status, fw-version/wallet-id label
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 9, 44, 47);
@@ -131,9 +137,57 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
     gui_set_align(*label, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
     gui_set_padding(*label, GUI_MARGIN_ALL_DIFFERENT, 0, 2, 0, 0);
     gui_set_parent(*label, node);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_scroll_labels(*status_text);
+    gui_twatch_scroll_labels(*label);
+    gui_twatch_home_enable_root(act);
+#endif
 
     return act;
 }
+
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+// The whole physical LCD belongs to the application, not a navigation strip.
+static void twatch_face_label(gui_view_node_t* parent, gui_view_node_t** out, const char* text,
+    color_t color, uint8_t font, color_t background)
+{
+    gui_view_node_t* fill;
+    gui_make_fill(&fill, background, FILL_PLAIN, parent);
+    gui_make_text_font(out, text, color, font);
+    gui_set_align(*out, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(*out, fill);
+}
+
+gui_activity_t* make_twatch_face_activity(twatch_face_nodes_t* nodes, bool has_pin)
+{
+    JADE_ASSERT(nodes);
+    (void)has_pin; // no wallet state, label, icon, or reminder on this face
+    gui_activity_t* const act = gui_make_activity();
+    gui_view_node_t* layout;
+    gui_make_vsplit(&layout, GUI_SPLIT_ABSOLUTE, 5, 34, 49, 74, 34, GUI_SPLIT_FILL_REMAINING);
+    gui_set_parent(layout, act->root_node);
+    gui_view_node_t* top;
+    gui_make_hsplit(&top, GUI_SPLIT_ABSOLUTE, 4, 150, 48, 34, GUI_SPLIT_FILL_REMAINING);
+    gui_set_parent(top, layout);
+    gui_view_node_t* blank;
+    gui_make_fill(&blank, TFT_BLACK, FILL_PLAIN, top);
+    twatch_face_label(top, &nodes->power_text, "--%", TFT_WHITE, UBUNTU16_FONT, TFT_BLACK);
+    gui_set_align(nodes->power_text, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
+    twatch_face_label(top, &nodes->battery_icon, "0", TFT_WHITE, JADE_SYMBOLS_16x32_FONT, TFT_BLACK);
+    gui_make_fill(&blank, TFT_BLACK, FILL_PLAIN, top);
+    gui_make_fill(&blank, TFT_BLACK, FILL_PLAIN, layout);
+    twatch_face_label(layout, &nodes->time_text, "--:--", TFT_ORANGE, TWATCH_CLOCK_FONT, TFT_BLACK);
+    twatch_face_label(layout, &nodes->date_text, "-- --- ----", TFT_WHITE, UBUNTU16_FONT, TFT_BLACK);
+    gui_make_fill(&blank, TFT_BLACK, FILL_PLAIN, layout);
+#if defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_stealth_enable(act); // no touch, gesture, RPC or generic click exits
+#else
+    gui_twatch_home_enable(act);
+#endif
+    return act;
+}
+
+#endif
 
 gui_activity_t* make_connect_activity(void)
 {
@@ -276,7 +330,12 @@ gui_activity_t* make_bip39_passphrase_prefs_activity(
     btn_data_t menubtns[] = { { .content = *frequency_textbox, .ev_id = BTN_PASSPHRASE_FREQUENCY },
         { .content = *method_textbox, .ev_id = BTN_PASSPHRASE_METHOD } };
 
-    return make_menu_activity("BIP39 Passphrase", hdrbtns, 2, menubtns, 2);
+    gui_activity_t* const act = make_menu_activity("BIP39 Passphrase", hdrbtns, 2, menubtns, 2);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_scroll_labels(*frequency_textbox);
+    gui_twatch_scroll_labels(*method_textbox);
+#endif
+    return act;
 }
 
 gui_activity_t* make_startup_options_activity(void)
@@ -286,6 +345,12 @@ gui_activity_t* make_startup_options_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "Factory Reset", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_RESET },
         { .txt = "Blind Oracle", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PINSERVER }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        ,
+        { .txt = "Brightness", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_BOOT_BRIGHTNESS },
+        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_BOOT_SECURITY },
+        { .txt = "Watch Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_WATCH_PREFS }
+#endif
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         // Legal screens only apply to official Jade hw
         ,
@@ -302,11 +367,16 @@ gui_activity_t* make_uninitialised_settings_activity(void)
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
     btn_data_t menubtns[]
         = { { .txt = "Temporary Signer", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_TEMPORARY_WALLET_LOGIN },
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY) && !defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
               { .txt = "USB Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
 #endif
               { .txt = "BIP39 Passphrase", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP39_PASSPHRASE },
-              { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS } };
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+              { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE }
+#else
+              { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS }
+#endif
+        };
 
     return make_menu_activity("Options", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
@@ -331,7 +401,7 @@ gui_activity_t* make_unlocked_settings_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "Wallet", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET },
         { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE },
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY) && !defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
         { .txt = "USB Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
 #endif
         { .txt = "Authentication", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_AUTHENTICATION } };
@@ -368,6 +438,18 @@ gui_activity_t* make_usbstorage_settings_activity(const bool unlocked)
 
 #endif
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+gui_activity_t* make_twatch_uninitialised_device_settings_activity(void)
+{
+    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_DEVICE_EXIT },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
+    btn_data_t menubtns[] = { { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS },
+        { .txt = "Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_INFO },
+        { .txt = "Power Off", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_POWER_OFF } };
+    return make_menu_activity("Device", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(menubtns[0]));
+}
+#endif
+
 gui_activity_t* make_device_settings_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_DEVICE_EXIT },
@@ -375,9 +457,13 @@ gui_activity_t* make_device_settings_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS },
         { .txt = "Factory Reset", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_RESET },
-        { .txt = "Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_INFO } };
+        { .txt = "Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_INFO }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        , { .txt = "Power Off", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_POWER_OFF }
+#endif
+    };
 
-    return make_menu_activity("Device", hdrbtns, 2, menubtns, 3);
+    return make_menu_activity("Device", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(menubtns[0]));
 }
 
 gui_activity_t* make_prefs_settings_activity(const bool initialised_and_locked, gui_view_node_t** network_type_item)
@@ -387,7 +473,12 @@ gui_activity_t* make_prefs_settings_activity(const bool initialised_and_locked, 
 
     btn_data_t menubtns[] = { { .txt = "Display", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY },
         { .txt = "Idle Timeout", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_IDLE_TIMEOUT },
-        { .txt = "Bluetooth", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BLE } };
+        { .txt = "Bluetooth", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BLE }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        ,
+        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_PREFS_SECURITY }
+#endif
+    };
 
     // If qr_mode_network_item status control passed, implies want that button visible
     // Otherwise show 'idle timeout' button
@@ -406,7 +497,13 @@ gui_activity_t* make_prefs_settings_activity(const bool initialised_and_locked, 
         menubtns[2].ev_id = BTN_SETTINGS_CHANGE_PIN;
     }
 
-    return make_menu_activity("Settings", hdrbtns, 2, menubtns, 3);
+    gui_activity_t* const act = make_menu_activity("Settings", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (network_type_item) {
+        gui_twatch_scroll_labels(*network_type_item);
+    }
+#endif
+    return act;
 }
 
 gui_activity_t* make_display_settings_activity(void)
@@ -425,14 +522,18 @@ gui_activity_t* make_display_settings_activity(void)
     // NOTE: Jade v1.1's do not support Flip Orientation because of issues with screen offsets
 #if defined(CONFIG_BOARD_TYPE_JADE_V2_ANY) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2)                                 \
     || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35) || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY)                           \
-    || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+    || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2) || defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
     btn_data_t menubtns[]
         = { { .txt = "Display Brightness", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_BRIGHTNESS },
               { .txt = "Flip Orientation", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_ORIENTATION },
 #if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_BOARD_TYPE_JADE_ANY)
               { .txt = camera_btn_label, .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_CAMERA_ROTATE },
 #endif
-              { .txt = "Theme", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_THEME } };
+              { .txt = "Theme", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_THEME }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+              , { .txt = "Watch Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_WATCH_PREFS }
+#endif
+        };
 #elif defined(CONFIG_BOARD_TYPE_JADE_V1_1)
     btn_data_t menubtns[]
         = { { .txt = "Display Brightness", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_BRIGHTNESS },
@@ -583,7 +684,12 @@ gui_activity_t* make_session_activity(void)
     btn_data_t menubtns[] = { { .txt = "Log Out", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SESSION_LOGOUT }
 #ifndef CONFIG_ETH_USE_OPENETH
         ,
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        { .txt = "Lock / Restart", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SESSION_SLEEP },
+        { .txt = "Power Off", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_POWER_OFF }
+#else
         { .txt = "Sleep", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SESSION_SLEEP }
+#endif
 #endif
     };
 
@@ -605,6 +711,9 @@ gui_activity_t* make_ble_activity(gui_view_node_t** ble_status_item)
         { .txt = "Reset Pairings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_BLE_RESET_PAIRING } };
 
     gui_activity_t* const act = make_menu_activity("Bluetooth", hdrbtns, 2, menubtns, 2);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_scroll_labels(*ble_status_item);
+#endif
     gui_set_activity_initial_selection(menubtns[0].btn);
     return act;
 }
@@ -652,6 +761,11 @@ gui_activity_t* make_info_activity(const char* fw_version)
 
     btn_data_t menubtns[] = { { .content = splitfw, .ev_id = BTN_SETTINGS_INFO_FWVERSION },
         { .txt = "Device Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO }
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        ,
+        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_INFO_SECURITY },
+        { .txt = "Diagnostics", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_DIAGNOSTICS }
+#endif
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         // Legal screens only apply to official Jade hw
         ,
@@ -662,7 +776,11 @@ gui_activity_t* make_info_activity(const char* fw_version)
     gui_activity_t* const act = make_menu_activity("Info", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 
     // NOTE: can only set scrolling *after* gui tree created
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_twatch_scroll_labels(fwver);
+#else
     gui_set_text_scroll_selected(fwver, true, TFT_BLACK, gui_get_highlight_color());
+#endif
 
     return act;
 }
@@ -674,7 +792,11 @@ gui_activity_t* make_device_info_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "MAC Address", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_MAC },
 #ifdef CONFIG_HAS_BATTERY
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        { .txt = "Power Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_BATTERY },
+#else
         { .txt = "Battery Volts", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_BATTERY },
+#endif
 #endif
         { .txt = "Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_STORAGE } };
 

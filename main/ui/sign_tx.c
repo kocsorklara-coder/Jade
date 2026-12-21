@@ -751,7 +751,13 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
 
     // Buttons - Cancel and Confirm
     btn_data_t hdrbtns[] = { { .txt = "X", .font = GUI_TITLE_FONT, .ev_id = BTN_SIGNTX_REJECT },
-        { .txt = "S", .font = VARIOUS_SYMBOLS_FONT, .ev_id = BTN_SIGNTX_ACCEPT /**/ BTN_IS_CRITICAL } };
+        {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            .txt = "3s", .font = GUI_DEFAULT_FONT,
+#else
+            .txt = "S", .font = VARIOUS_SYMBOLS_FONT,
+#endif
+            .ev_id = BTN_SIGNTX_ACCEPT /**/ BTN_IS_CRITICAL } };
 
     btn_data_t menubtns[] = {
         { .content = splitfee, .ev_id = BTN_SIGNTX_TICKERAMOUNT },

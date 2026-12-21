@@ -39,7 +39,15 @@ static gui_activity_t* make_signer_activities(const signer_t* signer, const size
     gui_set_align(fingerprint, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
     gui_set_parent(fingerprint, splitfingerprint);
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    char fingerprint_details[64];
+    const int fingerprint_ret = snprintf(fingerprint_details, sizeof(fingerprint_details), "%s\n%s",
+        fingerprint_hex, is_this_signer ? "Matches wallet FP" : "Other signer");
+    JADE_ASSERT(fingerprint_ret > 0 && fingerprint_ret < sizeof(fingerprint_details));
+    *actfingerprint = make_show_single_value_activity("Fingerprint", fingerprint_details, show_help_btn);
+#else
     *actfingerprint = make_show_single_value_activity("Fingerprint", fingerprint_hex, show_help_btn);
+#endif
     JADE_WALLY_VERIFY(wally_free_string(fingerprint_hex));
 
     // Second row, type

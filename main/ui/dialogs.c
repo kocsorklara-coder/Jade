@@ -175,7 +175,14 @@ void populate_title_bar(
     } else {
         // Split the bar into three sections, [lbtn | title | rbtn]
         gui_view_node_t* hsplit;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        // Give word-labelled actions (e.g. Save) more width than symbol buttons.
+        const int left = btns[0].txt && strlen(btns[0].txt) > 2 ? 24 : 18;
+        const int right = btns[1].txt && strlen(btns[1].txt) > 2 ? 24 : 18;
+        gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, left, 100 - left - right, right);
+#else
         gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 15, 70, 15);
+#endif
         gui_set_parent(hsplit, bar);
 
         // If not otherwise specified, put a border around the buttons
@@ -183,6 +190,15 @@ void populate_title_bar(
         gui_set_parent(titlenode, hsplit);
         add_button(hsplit, add_default_border(btns + 1, GUI_BORDER_ALL));
     }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (title) {
+        gui_twatch_scroll_labels(titlenode);
+    }
+    if (num_btns) {
+        gui_twatch_scroll_labels(btns[0].btn);
+        gui_twatch_scroll_labels(btns[1].btn);
+    }
+#endif
 }
 
 // Helper to create and populate the common title bar
@@ -261,7 +277,7 @@ gui_activity_t* make_text_grid_activity(const char* title, btn_data_t* hdrbtns, 
 }
 
 // Helper to create an activity to show a vertical menu
-// Must pass title-bar information - supports up to 4 menu buttons
+// Must pass title-bar information (up to 4 menu buttons; up to 7 on the full watch panel)
 gui_activity_t* make_menu_activity(
     const char* title, btn_data_t* hdrbtns, const size_t num_hdrbtns, btn_data_t* menubtns, const size_t num_menubtns)
 {
@@ -269,7 +285,11 @@ gui_activity_t* make_menu_activity(
     // Header buttons are optional
     JADE_ASSERT(menubtns);
     JADE_ASSERT(num_menubtns);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    JADE_ASSERT(num_menubtns <= 7);
+#else
     JADE_ASSERT(num_menubtns < 5);
+#endif
 
     // Explicitly set just left|top|right borders around header buttons when menu is 'full'
     // as bottom edge will be covered by upper line above top menu item.
@@ -282,6 +302,35 @@ gui_activity_t* make_menu_activity(
     gui_activity_t* const act = gui_make_activity();
     gui_view_node_t* parent = add_title_bar(act, title, hdrbtns, num_hdrbtns, NULL);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // Original Jade palette and full-width separators. Short menus retain
+    // comfortable 54px targets; longer menus divide the whole content area.
+    gui_view_node_t* layout = parent;
+    if (num_menubtns < 3) {
+        gui_make_vsplit(&layout, GUI_SPLIT_ABSOLUTE, 2, (int)num_menubtns * 54, GUI_SPLIT_FILL_REMAINING);
+        gui_set_parent(layout, parent);
+    }
+    for (size_t i = 0; i < num_menubtns; ++i) {
+        add_default_border(&menubtns[i], i == 0 ? GUI_BORDER_TOPBOTTOM : GUI_BORDER_BOTTOM);
+    }
+    add_buttons(layout, UI_COLUMN, menubtns, num_menubtns);
+    for (size_t i = 0; i < num_menubtns; ++i) {
+        gui_view_node_t* row = menubtns[i].btn;
+        if (row && menubtns[i].ev_id != GUI_BUTTON_EVENT_NONE) {
+            if (menubtns[i].txt && row->child && row->child->kind == TEXT) {
+                gui_set_align(row->child, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+                gui_set_padding(row->child, GUI_MARGIN_ALL_DIFFERENT, 0, 12, 0, 12);
+                gui_twatch_scroll_labels(row);
+            }
+            // Bespoke (e.g. signing details) keep their own wrapping/scroll
+            // policy. Noncritical settings opt in explicitly at their caller.
+        }
+    }
+    if (layout != parent) {
+        gui_view_node_t* blank;
+        gui_make_fill(&blank, TFT_BLACK, FILL_PLAIN, layout);
+    }
+#else
     // Add any padding for smaller number of items
     if (num_menubtns < 3) {
         gui_view_node_t* vsplit;
@@ -299,6 +348,7 @@ gui_activity_t* make_menu_activity(
 
     // Add menu buttons
     add_buttons(parent, UI_COLUMN, menubtns, num_menubtns);
+#endif
 
     return act;
 }
@@ -609,15 +659,40 @@ bool await_continueback_activity(const char* title, const char* message[], const
 }
 
 // Updatable label with left/right arrows
-gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** label, gui_view_node_t** item)
+static gui_activity_t* make_carousel_activity_impl(const char* title, gui_view_node_t** label,
+    gui_view_node_t** item, bool settings_back)
 {
     JADE_ASSERT(title);
     // label is optional
     JADE_INIT_OUT_PPTR(item);
 
     gui_activity_t* const act = gui_make_activity();
-    gui_view_node_t* parent = add_title_bar(act, title, NULL, 0, NULL);
+    gui_view_node_t* parent = NULL;
     gui_view_node_t* node;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (settings_back) {
+        gui_view_node_t* bar, *back;
+        gui_make_vsplit(&parent, GUI_SPLIT_RELATIVE, 2, TITLE_BAR_HEIGHT_PCNT, 100 - TITLE_BAR_HEIGHT_PCNT);
+        gui_set_parent(parent, act->root_node);
+        gui_make_hsplit(&bar, GUI_SPLIT_RELATIVE, 3, 18, 64, 18);
+        gui_set_parent(bar, parent);
+        gui_make_fill(&back, TFT_BLACK, FILL_PLAIN, bar);
+        gui_make_text_font(&node, "=", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
+        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, back);
+        gui_twatch_back_nav(act, back);
+        gui_make_text_font(&node, title, TFT_WHITE, GUI_TITLE_FONT);
+        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, bar);
+        gui_twatch_scroll_labels(node);
+        gui_make_fill(&node, TFT_BLACK, FILL_PLAIN, bar);
+    } else
+#else
+    (void)settings_back;
+#endif
+    {
+        parent = add_title_bar(act, title, NULL, 0, NULL);
+    }
 
     gui_view_node_t* vsplit;
     if (label) {
@@ -646,7 +721,11 @@ gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** labe
 #endif
 
     gui_view_node_t* hsplit;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 15, 70, 15);
+#else
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 10, 80, 10);
+#endif
     gui_set_parent(hsplit, node);
 
     // Left arrow
@@ -656,6 +735,9 @@ gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** labe
 
     // Updateable carousel item
     gui_make_fill(&node, gui_get_highlight_color(), FILL_HIGHLIGHT, hsplit);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_activity_set_touch_nav_select_area(act, node);
+#endif
 
     gui_make_text(item, "", TFT_WHITE);
     gui_set_align(*item, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
@@ -665,8 +747,28 @@ gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** labe
     gui_make_text_font(&node, "I", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
     gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
     gui_set_parent(node, hsplit);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // Only settings carousels; leave mnemonic and signing/recovery selectors
+    // unchanged. The label background follows the current Jade theme.
+    if (settings_back) {
+        if (label) {
+            gui_twatch_scroll_labels(*label);
+        }
+        gui_twatch_scroll_labels(*item);
+    }
+#endif
 
     return act;
+}
+
+gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** label, gui_view_node_t** item)
+{
+    return make_carousel_activity_impl(title, label, item, false);
+}
+
+gui_activity_t* make_settings_carousel_activity(const char* title, gui_view_node_t** label, gui_view_node_t** item)
+{
+    return make_carousel_activity_impl(title, label, item, true);
 }
 
 // Function to update the highlight colour used for the selection
