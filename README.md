@@ -1,5 +1,7 @@
 # Jade Firmware Development
 
+**LilyGO T-Display S3 Pro Camera — experimental DIY Professional branch:** [features, secure build steps and test status](diy/S3PRO_PROFESSIONAL.md).
+
 * DO NOT ATTEMPT TO BUILD/FLASH WITH OFFICIAL BLOCKSTREAM JADE HARDWARE UNITS
 
 The below instructions are for developers with access to Jade development
@@ -316,3 +318,4 @@ See [libjade](./libjade/README.md) For a local build setup that allows for initi
 # License
 
 The collection is subject to GPL3 but individual source components can be used under their specific licenses.
+

@@ -17,3 +17,11 @@ dist/
 jade_client.egg-info/
 docs/_build/
 **/nvs_flash.bin
+
+# Local DIY signing keys and generated configuration backups
+*.pem
+*.key
+sdkconfig.defaults.orig*
+sdkconfig.defaults.tmp
+jade-af-driver-backup/
+
