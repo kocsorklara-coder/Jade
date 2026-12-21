@@ -93,7 +93,10 @@ typedef enum {
     GUI_WHEEL_RIGHT_EVENT,
 
     GUI_WHEEL_CLICK_EVENT,
-    GUI_FRONT_CLICK_EVENT
+    GUI_FRONT_CLICK_EVENT,
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    GUI_S3PRO_HOME_EVENT, // distinct from click/confirm
+#endif
 } gui_event_t;
 
 // How should split values be interpreted
@@ -353,6 +356,7 @@ struct gui_activity_t {
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
     // Opt-in only: the owning menu must explicitly handle the HOME action.
     bool touch_home_enabled;
+    bool touch_home_gui_event; // explicit opt-in for cancelable settings carousels
     bool touch_camera_qr; // QR camera screen: only direct Back/Help events
 #endif
 #endif

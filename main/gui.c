@@ -140,6 +140,12 @@ extern const uint8_t statusbar_logo_end[] asm("_binary_statusbar_small_bin_gz_en
 
 static void free_view_node(gui_view_node_t* node);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+// Restore the original warm gold (#E7BD73), byte-swapped RGB565.
+// The DIY wordmark is deliberately independent of the selected UI theme.
+static const color_t s3pro_professional_gold = 0xEEE5;
+#endif
+
 static void make_status_bar(void)
 {
     gui_view_node_t* status_parent = NULL;
@@ -158,8 +164,13 @@ static void make_status_bar(void)
 #if HOME_SCREEN_DEEP_STATUS_BAR
     // Make an hsplit for the logo on the left, and info on the right
     gui_view_node_t* hsplit;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    // Keep the original right-hand status column and reserve a central wordmark.
+    gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 31, 29, HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT);
+#else
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 100 - HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT,
         HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT);
+#endif
     gui_set_padding(hsplit, GUI_MARGIN_ALL_DIFFERENT, 0, 2, 0, 2);
     gui_set_parent(hsplit, status_bar.root);
 
@@ -168,6 +179,26 @@ static void make_status_bar(void)
     gui_make_picture(&logo, logopic);
     gui_set_align(logo, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
     gui_set_parent(logo, hsplit);
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    // Non-interactive DIY edition branding, between the original logo and device status.
+    gui_view_node_t* branding;
+    gui_make_vsplit(&branding, GUI_SPLIT_RELATIVE, 2, 50, GUI_SPLIT_FILL_REMAINING);
+    gui_set_parent(branding, hsplit);
+
+    gui_view_node_t* wordmark;
+    gui_make_text_font(&wordmark, "PROFESSIONAL", s3pro_professional_gold, UBUNTU16_FONT);
+    gui_set_align(wordmark, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(wordmark, branding);
+
+    gui_view_node_t* edition;
+    gui_make_text_font(&edition, "DIY Edition", s3pro_professional_gold, UBUNTU16_FONT);
+    gui_set_align(edition, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    // Correct the proportional font's half-pixel bearing and integer
+    // centering rounding: both visible text lines share the same ink centre.
+    gui_set_padding(edition, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 2);
+    gui_set_parent(edition, branding);
+#endif
 
     // RHS - Info ; vsplit, the status icons above and the name below
     gui_view_node_t* vsplit;
@@ -2932,8 +2963,20 @@ bool gui_touch_home(void)
         return false; // allow a repeated HOME report to retry
     }
     bool posted = false;
-    if (current_activity && __atomic_load_n(&current_activity->touch_home_enabled, __ATOMIC_ACQUIRE)) {
+    if (current_activity && __atomic_load_n(&current_activity->touch_home_gui_event, __ATOMIC_ACQUIRE)) {
+        // Carousels wait on GUI_EVENT, not GUI_BUTTON_EVENT. Use a distinct
+        // cancel event, never a click (which would confirm the selected value).
+        gui_s3pro_request_home();
+        posted = esp_event_post(GUI_EVENT, GUI_S3PRO_HOME_EVENT, NULL, 0, 0) == ESP_OK;
+        if (!posted) {
+            (void)gui_s3pro_take_home_request();
+        }
+    } else if (current_activity && __atomic_load_n(&current_activity->touch_home_enabled, __ATOMIC_ACQUIRE)) {
+        gui_s3pro_request_home();
         posted = esp_event_post(GUI_BUTTON_EVENT, BTN_S3PRO_TOUCH_HOME, &args, sizeof(args), 0) == ESP_OK;
+        if (!posted) {
+            (void)gui_s3pro_take_home_request();
+        }
     } else if (current_activity && current_activity->selectables) {
         selectable_t* const begin = current_activity->selectables;
         selectable_t* item = begin;
@@ -3368,6 +3411,31 @@ bool gui_activity_wait_event(gui_activity_t* activity, const char* event_base, u
     // register it so that it gets removed when the activity is swapped out
     gui_activity_register_event(activity, event_base, event_id, sync_wait_event_handler, wait_event_data);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // HOME may have arrived just after this activity was drawn, before its
+    // waiter was registered. Only synthesize cancellation on explicit opt-in
+    // activities which are listening for the appropriate cancellation event.
+    if (gui_s3pro_home_pending() && trigger_event_id) {
+        const bool carousel = event_base == GUI_EVENT
+            && __atomic_load_n(&activity->touch_home_gui_event, __ATOMIC_ACQUIRE);
+        const bool menu = event_base == GUI_BUTTON_EVENT
+            && __atomic_load_n(&activity->touch_home_enabled, __ATOMIC_ACQUIRE);
+        if (carousel || menu) {
+            const uint32_t home = carousel ? GUI_S3PRO_HOME_EVENT : BTN_S3PRO_TOUCH_HOME;
+            if (event_id == (uint32_t)ESP_EVENT_ANY_ID || event_id == home) {
+                *trigger_event_id = home;
+                if (trigger_event_base) {
+                    *trigger_event_base = event_base;
+                }
+                if (trigger_event_data) {
+                    *trigger_event_data = NULL;
+                }
+                return true;
+            }
+        }
+    }
+#endif
+
     // immediately start waiting
     const esp_err_t ret
         = sync_wait_event(wait_event_data, trigger_event_base, trigger_event_id, trigger_event_data, max_wait);
@@ -3424,6 +3492,27 @@ gui_activity_t* gui_display_splash(void)
 
     // Blank screen while awaiting attestation data upload
     if (!gui_awaiting_attestation_data()) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        // Presentation only: keep the original startup activity and timing.
+        gui_view_node_t* layout;
+        gui_make_vsplit(&layout, GUI_SPLIT_RELATIVE, 4, 31, 19, 19, GUI_SPLIT_FILL_REMAINING);
+        gui_set_parent(layout, act->root_node);
+
+        gui_view_node_t* top_space;
+        gui_make_fill(&top_space, TFT_BLACK, FILL_PLAIN, layout);
+
+        gui_make_text_font(&splash_node, "Jade DIY", s3pro_professional_gold, DEJAVU24_FONT);
+        gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(splash_node, layout);
+
+        gui_view_node_t* edition;
+        gui_make_text_font(&edition, "P R O F E S S I O N A L", s3pro_professional_gold, DEJAVU18_FONT);
+        gui_set_align(edition, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(edition, layout);
+
+        gui_view_node_t* bottom_space;
+        gui_make_fill(&bottom_space, TFT_BLACK, FILL_PLAIN, layout);
+#else
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         Picture* const pic = get_picture(splashstart, splashend);
         gui_make_picture(&splash_node, pic);
@@ -3432,6 +3521,7 @@ gui_activity_t* gui_display_splash(void)
 #endif
         gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
         gui_set_parent(splash_node, act->root_node);
+#endif
     }
 
     // set the current activity and draw it on screen
