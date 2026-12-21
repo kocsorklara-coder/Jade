@@ -30,6 +30,15 @@
 #endif
 #include <esp_app_desc.h>
 #include <esp_system.h>
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+#include <esp_efuse.h>
+#include <esp_efuse_table.h>
+#include <esp_secure_boot.h>
+#include <esp_flash_encrypt.h>
+#include <esp_heap_caps.h>
+#include <esp_chip_info.h>
+#include <esp_psram.h>
+#endif
 #ifdef CONFIG_HEAP_TRACING
 #include <esp_heap_trace.h>
 #endif
@@ -1114,6 +1123,12 @@ static void handle_registered_wallets(void)
                 continue;
             }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (ev_id == BTN_S3PRO_EXPORT_MULTISIG_SD && is_multisig) {
+                s3pro_sd_export_multisig(wallet_name);
+                continue;
+            }
+#endif
             if (ev_id != BTN_EXPORT_WALLET && ev_id != BTN_VIEW_WALLET) {
                 // Unexpected event - ignore
                 continue;
@@ -1721,18 +1736,25 @@ static void handle_view_otps(void)
 // NOTE: Only boards listed here have brightness controls
 #if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)                                     \
     || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)                           \
-    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2) \
+    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
 static void handle_screen_brightness(void)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    static const char* LABELS[] = { "Min(1)", "Low(2)", "Medium(3)", "High(4)", "Max(5)", "Auto" };
+    const uint8_t max_brightness = S3PRO_BRIGHTNESS_AUTO;
+#else
     static const char* LABELS[] = { "Min(1)", "Low(2)", "Medium(3)", "High(4)", "Max(5)" };
+    const uint8_t max_brightness = BACKLIGHT_MAX;
+#endif
 
     const uint8_t initial_brightness = storage_get_brightness();
     uint8_t new_brightness = initial_brightness;
     if (new_brightness < BACKLIGHT_MIN) {
         new_brightness = BACKLIGHT_MIN;
     }
-    if (new_brightness > BACKLIGHT_MAX) {
-        new_brightness = BACKLIGHT_MAX;
+    if (new_brightness > max_brightness) {
+        new_brightness = max_brightness;
     }
 
     gui_view_node_t* item_text = NULL;
@@ -1765,7 +1787,7 @@ static void handle_screen_brightness(void)
             break;
 
         case GUI_WHEEL_RIGHT_EVENT:
-            if (new_brightness < BACKLIGHT_MAX) {
+            if (new_brightness < max_brightness) {
                 power_backlight_on(++new_brightness);
                 gui_update_text(item_text, LABELS[new_brightness - 1]);
             }
@@ -2006,6 +2028,115 @@ static void handle_pinserver_reset(void)
 }
 
 // Device info
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+const char* s3pro_last_camera_model(void);
+uint32_t s3pro_camera_last_stage(void);
+uint32_t s3pro_gui_last_stage(void);
+uint32_t s3pro_lcd_last_error(void);
+uint32_t s3pro_abort_last_file(void);
+uint32_t s3pro_abort_last_line(void);
+
+// Read-only information pages, with normal physical and touch navigation.
+// No changes to the wallet or to the security configuration.
+static bool s3pro_info_page(const char* title, const char* lines[], size_t count, bool more)
+{
+    btn_data_t hdr[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE }
+    };
+    btn_data_t footer = { .txt = more ? "Next" : "Done", .font = GUI_DEFAULT_FONT,
+        .ev_id = BTN_YES, .borders = GUI_BORDER_TOP };
+    gui_activity_t* const page = make_show_message_activity(lines, count, title, hdr, 2, &footer, 1);
+    gui_set_current_activity_ex(page, true);
+    int32_t event;
+    while (gui_activity_wait_event(page, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)) {
+        if (event == BTN_BACK) {
+            return false;
+        }
+        if (event == BTN_YES) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void s3pro_show_security_center(void)
+{
+    // Do not infer eFuse state from sdkconfig. Virtual fuses are not proof
+    // of hardware protection, and must never be shown as real fuses.
+#if defined(CONFIG_EFUSE_VIRTUAL)
+    const char* warning[] = { "Virtual eFuses configured", "No hardware security claim" };
+    s3pro_info_page("Security Center", warning, 2, false);
+#else
+    const bool sb = esp_secure_boot_enabled();
+    const esp_flash_enc_mode_t fe = esp_get_flash_encryption_mode();
+    const bool pad = esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG);
+    const bool usb = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG)
+        || esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG);
+    const char* lines[] = {
+        sb ? "Secure Boot v2: Enabled" : "Secure Boot v2: OFF",
+        fe == ESP_FLASH_ENC_MODE_RELEASE ? "Flash encryption: Release"
+            : fe == ESP_FLASH_ENC_MODE_DEVELOPMENT ? "Flash encryption: Development" : "Flash encryption: OFF",
+        pad ? "Pad JTAG: Hard disabled" : "Pad JTAG: Hard lock not set",
+        usb ? "USB JTAG: Disabled" : "USB JTAG: Disable fuse not set"
+    };
+    if (!s3pro_info_page("Security Center", lines, 4, true)) {
+        return;
+    }
+    // Report the actual raw fuse effects; a clear per-interface fuse is
+    // not proof that the interface is reachable (global ROM disable may apply).
+    const bool rom = esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE);
+    const bool secure_dl = esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD);
+    const bool serial_dl = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG_DOWNLOAD_MODE)
+        || esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG);
+    const bool otg_dl = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_OTG_DOWNLOAD_MODE);
+    const char* rom_lines[] = {
+        rom ? "ROM download: Disabled" : secure_dl ? "ROM download: Secure mode" : "ROM download: Open",
+        serial_dl ? "USB serial ROM: Blocked" : "USB serial ROM: Fuse clear",
+        otg_dl ? "USB OTG ROM fuse: Set" : "USB OTG ROM fuse: Clear",
+        "Hardware eFuse readout"
+    };
+    s3pro_info_page("ROM Download", rom_lines, 4, false);
+#endif
+}
+
+static void s3pro_show_diagnostics(void)
+{
+    char camera[40], ram[40], internal[40], dma[40];
+    snprintf(camera, sizeof(camera), "Camera: %s", s3pro_last_camera_model());
+    snprintf(ram, sizeof(ram), "PSRAM: %u / %u KiB free",
+        (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+        (unsigned)(esp_psram_is_initialized() ? esp_psram_get_size() / 1024 : 0));
+    snprintf(internal, sizeof(internal), "Internal RAM: %u KiB free",
+        (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
+    snprintf(dma, sizeof(dma), "Largest DMA block: %u KiB",
+        (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024));
+    const char* memory_lines[] = { camera, ram, internal, dma };
+    if (!s3pro_info_page("Hardware Diagnostics", memory_lines, 4, true)) {
+        return;
+    }
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    char revision[32], reset[32], stage[40], lcd[40];
+    snprintf(revision, sizeof(revision), "ESP32-S3 rev %u, %u cores", (unsigned)chip.revision, (unsigned)chip.cores);
+    snprintf(reset, sizeof(reset), "Reset reason: %u", (unsigned)esp_reset_reason());
+    snprintf(stage, sizeof(stage), "Previous stages: CAM %u / GUI %u",
+        (unsigned)s3pro_camera_last_stage(), (unsigned)s3pro_gui_last_stage());
+    snprintf(lcd, sizeof(lcd), "Previous LCD error: %u", (unsigned)s3pro_lcd_last_error());
+    const char* trace_lines[] = { revision, reset, stage, lcd };
+    if (!s3pro_info_page("System Diagnostics", trace_lines, 4, true)) {
+        return;
+    }
+    // Numeric diagnostics only. No memory dumps, frames, QR payloads or keys.
+    char abort_file[40], abort_line[40];
+    snprintf(abort_file, sizeof(abort_file), "Previous abort ID: %08lx", (unsigned long)s3pro_abort_last_file());
+    snprintf(abort_line, sizeof(abort_line), "Previous abort line: %u", (unsigned)s3pro_abort_last_line());
+    const char* extra_lines[] = { abort_file, abort_line,
+        "Power: see Device Info", "Camera: open Scan QR first" };
+    s3pro_info_page("Diagnostics Details", extra_lines, 4, false);
+}
+#endif
+
 static void handle_storage(void)
 {
     size_t entries_used, entries_free;
@@ -2072,6 +2203,28 @@ static void handle_display_mac_address(void)
 #ifdef CONFIG_HAS_BATTERY
 static void handle_display_battery_volts(void)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    s3pro_power_info_t info;
+    if (!s3pro_power_read_info(&info)) {
+        await_error("Power read failed");
+        return;
+    }
+    char bat[32], sys[32], usb[32], charge[32];
+    snprintf(bat, sizeof(bat), "Battery: %u mV", (unsigned)info.battery_mv);
+    snprintf(sys, sizeof(sys), "System: %u mV", (unsigned)info.system_mv);
+    if (info.usb_present) {
+        snprintf(usb, sizeof(usb), "USB input: %u mV", (unsigned)info.usb_mv);
+        if (info.charge_state == 1 || info.charge_state == 2) {
+            snprintf(charge, sizeof(charge), "Charge: ~%u mA", (unsigned)info.charge_ma);
+        } else {
+            snprintf(charge, sizeof(charge), "Charge: %s", info.charge_state == 3 ? "complete" : "inactive");
+        }
+    } else {
+        snprintf(usb, sizeof(usb), "USB input: none");
+        snprintf(charge, sizeof(charge), "Not charging from USB");
+    }
+    await_message_4(bat, sys, usb, charge);
+#else
     char power_status[32] = "NO BAT";
 #ifdef CONFIG_HAS_AXP
     const int ret = snprintf(power_status, sizeof(power_status), "%umv", power_get_vbat());
@@ -2101,6 +2254,7 @@ static void handle_display_battery_volts(void)
 #endif
 
     handle_info_detail_screen("Battery Volts", power_status);
+#endif // CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
 }
 #endif // CONFIG_HAS_BATTERY
 
@@ -2245,6 +2399,20 @@ static void handle_settings(const bool startup_menu)
             act = make_info_activity(running_app_info.version);
             break;
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        case BTN_S3PRO_BOOT_SECURITY_CENTER:
+            s3pro_show_security_center();
+            act = create_settings_menu(startup_menu);
+            break;
+        case BTN_S3PRO_SECURITY_CENTER:
+            s3pro_show_security_center();
+            act = make_info_activity(running_app_info.version);
+            break;
+        case BTN_S3PRO_DIAGNOSTICS:
+            s3pro_show_diagnostics();
+            act = make_info_activity(running_app_info.version);
+            break;
+#endif
         case BTN_SETTINGS_DEVICE_INFO:
             // Change to 'Device' menu
             act = make_device_info_activity();
@@ -2331,7 +2499,8 @@ static void handle_settings(const bool startup_menu)
 // NOTE: Only boards listed here have brightness controls
 #if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)                                     \
     || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2) || defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)                           \
-    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY) || defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2) \
+    || defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
         case BTN_SETTINGS_DISPLAY_BRIGHTNESS:
             handle_screen_brightness();
             break;
@@ -2403,6 +2572,31 @@ static void handle_settings(const bool startup_menu)
             act = make_usbstorage_settings_activity(keychain_get()); // create menu
             break;
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        case BTN_SETTINGS_SDCARD_INFO:
+            s3pro_sd_card_info();
+            act = make_usbstorage_settings_activity(keychain_get());
+            break;
+
+        case BTN_SETTINGS_SDCARD_HELP:
+            await_message_4("Use a FAT32 card.", "Insert before power on.", "Unlock to sign or export.", "Power off to remove.");
+            act = make_usbstorage_settings_activity(keychain_get());
+            break;
+
+        case BTN_SETTINGS_SDCARD_SIGN:
+            if (keychain_get()) {
+                s3pro_sd_sign_psbt();
+            }
+            act = make_usbstorage_settings_activity(keychain_get());
+            break;
+
+        case BTN_SETTINGS_SDCARD_EXPORT_XPUB:
+            if (keychain_get()) {
+                s3pro_sd_export_xpub();
+            }
+            act = make_usbstorage_settings_activity(keychain_get());
+            break;
+#else
         case BTN_SETTINGS_USBSTORAGE_FW:
             // If the ota is initiated, we need to return to the main dispatcher loop
             // to handle the OTA messages - ie. set 'done' flag to exit this loop.
@@ -2427,6 +2621,7 @@ static void handle_settings(const bool startup_menu)
             usbstorage_export_xpub(NULL);
             act = make_usbstorage_settings_activity(keychain_get()); // re-create menu
             break;
+#endif // S3 Pro uses microSD, not USB host
 #endif
         case BTN_SETTINGS_OTP_VIEW:
             handle_view_otps();
