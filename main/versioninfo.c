@@ -16,6 +16,7 @@
 #include <esp_idf_version.h>
 #include <esp_mac.h>
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 
 // The chip-info, mac-id, and running firmware-info, loaded at startup in main.c
 extern esp_app_desc_t running_app_info;
@@ -30,11 +31,16 @@ void build_version_info_reply(const void* ctx, CborEncoder* container)
     const jade_msg_source_t* const source = (const jade_msg_source_t*)ctx;
 
 #ifdef CONFIG_DEBUG_MODE
-    const uint8_t num_version_fields = 23;
+    const uint8_t num_version_fields_base = 23;
 #else
-    const uint8_t num_version_fields = 16;
+    const uint8_t num_version_fields_base = 16;
 #endif
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    const uint8_t num_version_fields = num_version_fields_base + 6;
+#else
+    const uint8_t num_version_fields = num_version_fields_base;
+#endif
     CborEncoder map_encoder;
     CborError cberr = cbor_encoder_create_map(container, &map_encoder, num_version_fields);
     JADE_ASSERT(cberr == CborNoError);
@@ -117,6 +123,21 @@ void build_version_info_reply(const void* ctx, CborEncoder* container)
         : restriction == NETWORK_TYPE_TEST                  ? "TEST"
                                                             : "ALL";
     add_string_to_map(&map_encoder, "JADE_NETWORKS", networks);
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    uint32_t s3pro_camera_last_stage(void);
+    uint32_t s3pro_gui_last_stage(void);
+    uint32_t s3pro_abort_last_file(void);
+    uint32_t s3pro_abort_last_line(void);
+    uint32_t s3pro_lcd_last_error(void);
+    // Only numeric diagnostics; never disclose a frame, key or QR payload.
+    add_uint_to_map(&map_encoder, "DIY_CAMERA_PREV_STAGE", s3pro_camera_last_stage());
+    add_uint_to_map(&map_encoder, "DIY_RESET_REASON", esp_reset_reason());
+    add_uint_to_map(&map_encoder, "DIY_GUI_PREV_STAGE", s3pro_gui_last_stage());
+    add_uint_to_map(&map_encoder, "DIY_ABORT_FILE_ID", s3pro_abort_last_file());
+    add_uint_to_map(&map_encoder, "DIY_ABORT_LINE", s3pro_abort_last_line());
+    add_uint_to_map(&map_encoder, "DIY_LCD_ERROR", s3pro_lcd_last_error());
+#endif
 
     // Deprecated (as of 0.1.25) - to be removed later
     add_boolean_to_map(&map_encoder, "JADE_HAS_PIN", has_pin);

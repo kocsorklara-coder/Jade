@@ -591,6 +591,11 @@ static void select_action(gui_activity_t* activity)
     }
     // Must be a button, as only buttons are selectable
     struct view_node_button_data* data = node_get_button_data(current->node);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    if (data->click_event_id == BTN_S3PRO_CAMERA_LIGHT && !current->node->is_active) {
+        return;
+    }
+#endif
     if (data->click_event_id != GUI_BUTTON_EVENT_NONE) {
         JADE_ASSERT(current->node->activity == activity);
         const esp_err_t rc = esp_event_post(
@@ -1809,6 +1814,10 @@ void gui_update_icon(gui_view_node_t* node, const Icon icon, const bool repaint_
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
 void gui_s3pro_preview_lock(void) { JADE_SEMAPHORE_TAKE(gui_mutex); }
 void gui_s3pro_preview_unlock(void) { JADE_SEMAPHORE_GIVE(gui_mutex); }
+void s3pro_gui_trace(uint32_t stage);
+#define S3PRO_GUI_TRACE(stage) s3pro_gui_trace(stage)
+#else
+#define S3PRO_GUI_TRACE(stage) ((void)0)
 #endif
 
 // Takes the gui_mutex, updates the picture, and then only draws the
@@ -2149,9 +2158,9 @@ static void render_picture(gui_view_node_t* node)
     struct view_node_picture_data* data = node_get_picture_data(node);
 
     if (data->picture) {
-
+        S3PRO_GUI_TRACE(9);
         display_picture(data->picture, resolve_halign(0, data->halign), resolve_valign(0, data->valign), cs);
-
+        S3PRO_GUI_TRACE(2);
     }
 
     // Draw any children directly over the current node
@@ -2299,6 +2308,15 @@ static void repaint_node(gui_view_node_t* node)
     // Ensure we only call the underlying display library from the gui_task
     JADE_ASSERT_MSG(gui_is_gui_task(), "ERROR: repaint_node() called from non-gui-task: %s", pcTaskGetName(NULL));
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    // Only the optional camera-lamp button is hidden when inactive.
+    // Other inactive/critical controls keep their normal rendering.
+    if (node->kind == BUTTON && !node->is_active
+        && node_get_button_data(node)->click_event_id == BTN_S3PRO_CAMERA_LIGHT) {
+        return;
+    }
+#endif
+
     // borders use the un-padded constraints
     if (node->borders) {
         dispWin_t cs = node->constraints;
@@ -2371,6 +2389,7 @@ typedef struct {
     uint32_t generation;
     dispWin_t back;
     dispWin_t help;
+    dispWin_t light;
 } s3pro_camera_hits_t;
 static portMUX_TYPE s3pro_hits_mux = portMUX_INITIALIZER_UNLOCKED;
 static s3pro_camera_hits_t s3pro_hits;
@@ -2407,6 +2426,8 @@ static void s3pro_publish_camera_hits(gui_activity_t* activity)
                             next.back = rect;
                         } else if (data->click_event_id == BTN_CAMERA_HELP) {
                             next.help = rect;
+                        } else if (data->click_event_id == BTN_S3PRO_CAMERA_LIGHT) {
+                            next.light = rect;
                         }
                     }
                 }
@@ -2418,6 +2439,54 @@ static void s3pro_publish_camera_hits(gui_activity_t* activity)
     next.generation = s3pro_hits.generation + 1;
     s3pro_hits = next;
     portEXIT_CRITICAL(&s3pro_hits_mux);
+}
+#endif
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+void gui_s3pro_camera_set_light_visible(gui_view_node_t* icon, bool visible)
+{
+    JADE_ASSERT(icon && icon->kind == ICON && icon->parent);
+    gui_view_node_t* const button = icon->parent;
+    JADE_ASSERT(button->kind == BUTTON && node_get_button_data(button)->click_event_id == BTN_S3PRO_CAMERA_LIGHT);
+    gui_activity_t* const activity = button->activity;
+    JADE_ASSERT(activity);
+
+    JADE_SEMAPHORE_TAKE(gui_mutex);
+    const bool changed = button->is_active != visible;
+    if (changed) {
+        set_tree_active(button, visible);
+        if (!visible && button->is_selected) {
+            // Do not leave physical navigation on a hidden button. Move
+            // selection to an existing active control without firing an event.
+            set_tree_selection(button, false);
+            selectable_t* const begin = activity->selectables;
+            if (begin) {
+                selectable_t* item = begin;
+                do {
+                    if (item->node->is_active) {
+                        set_tree_selection(item->node, true);
+                        activity->selectables = item;
+                        break;
+                    }
+                    item = item->next;
+                } while (item != begin);
+            }
+        }
+#if defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (activity == current_activity) {
+            // Invalidate any in-flight tap and immediately remove hidden hitboxes.
+            s3pro_publish_camera_hits(activity);
+        }
+#endif
+    }
+    const bool repaint = changed && activity == current_activity && !activity->root_node->is_first_render;
+    JADE_SEMAPHORE_GIVE(gui_mutex);
+
+    // Repaint the complete activity to clear any previous lamp border/icon
+    // even outside the camera image. Only enqueue when power state changes.
+    if (repaint) {
+        gui_repaint(activity->root_node);
+    }
 }
 #endif
 
@@ -2673,9 +2742,9 @@ static void gui_task(void* args)
         vTaskDelayUntil(&last_wake, period);
 
         // Take the gui semaphore while the gui task is awake
-
+        S3PRO_GUI_TRACE(1);
         JADE_SEMAPHORE_TAKE(gui_mutex);
-
+        S3PRO_GUI_TRACE(2);
 
         // Check the input queue - repaint node or set new activity if need be
         // Note: this can also free all the old/completed activities
@@ -2688,22 +2757,22 @@ static void gui_task(void* args)
         bool updated = true;
         if (!switched_activities) {
             // Not switching activities, update any 'updatable' gui elements on this activity
-
+            S3PRO_GUI_TRACE(5);
             updated = update_updateables();
         }
 
         // Update status bar if required
-
+        S3PRO_GUI_TRACE(6);
         const bool force_redraw = false;
         if (update_status_bar(force_redraw) || updated || jobs_handled) {
             // Flush
-
+            S3PRO_GUI_TRACE(7);
             display_flush();
-
+            S3PRO_GUI_TRACE(8);
         }
 
         JADE_SEMAPHORE_GIVE(gui_mutex);
-
+        S3PRO_GUI_TRACE(0);
     }
 
 #ifdef CONFIG_LIBJADE
@@ -2986,6 +3055,7 @@ static int32_t s3pro_camera_event(const s3pro_camera_hits_t* hits, uint16_t x, u
 {
     if (s3pro_hit_rect(hits->back, x, y)) { return BTN_CAMERA_EXIT; }
     if (s3pro_hit_rect(hits->help, x, y)) { return BTN_CAMERA_HELP; }
+    if (s3pro_hit_rect(hits->light, x, y)) { return BTN_S3PRO_CAMERA_LIGHT; }
     return 0;
 }
 

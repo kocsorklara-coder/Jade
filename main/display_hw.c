@@ -50,6 +50,9 @@ static void set_gpio_high(gpio_num_t num)
 
 #elif !defined(CONFIG_LIBJADE)
 #include <driver/spi_common.h>
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+#include "usbhmsc/usbmode.h"
+#endif
 #endif
 
 // S3 Pro LCD SPI transfers from PSRAM previously needed temporary internal
@@ -183,6 +186,12 @@ static void esp_lcd_init(void* _ignored)
     };
 
     ESP_ERROR_CHECK(spi_bus_initialize(CONFIG_DISPLAY_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO));
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    // The card and LCD are on the same SPI bus. Put any inserted card into
+    // SPI mode before creating the LCD device or sending LCD commands.
+    s3pro_sd_prepare();
+#endif
 
     esp_lcd_panel_io_spi_config_t io_config = { .dc_gpio_num = CONFIG_DISPLAY_PIN_DC,
         .cs_gpio_num = CONFIG_DISPLAY_PIN_CS,
@@ -473,10 +482,24 @@ void display_hw_flush(void)
 {
 #ifdef S3PRO_LCD_STAGED_DMA
     // Only one PSRAM framebuffer is needed because staged flush is synchronous.
-    ESP_ERROR_CHECK(s3pro_lcd_flush_staged());
+    void s3pro_lcd_trace_error(uint32_t error);
+    const esp_err_t err = s3pro_lcd_flush_staged();
+    if (err != ESP_OK) {
+        s3pro_lcd_trace_error((uint32_t)err);
+    }
+    ESP_ERROR_CHECK(err);
 #else
 #ifndef CONFIG_LIBJADE
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    void s3pro_lcd_trace_error(uint32_t error);
+    const esp_err_t err = esp_lcd_panel_draw_bitmap(ph, 0, 0, CONFIG_DISPLAY_WIDTH, CONFIG_DISPLAY_HEIGHT, disp_buf);
+    if (err != ESP_OK) {
+        s3pro_lcd_trace_error((uint32_t)err);
+    }
+    ESP_ERROR_CHECK(err);
+#else
     ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(ph, 0, 0, CONFIG_DISPLAY_WIDTH, CONFIG_DISPLAY_HEIGHT, disp_buf));
+#endif
 #endif // CONFIG_LIBJADE
 #ifdef CONFIG_DISPLAY_FULL_FRAME_BUFFER_DOUBLE
     /* we only need to switch buffer if we have more than one and we don't bother waiting for writes */

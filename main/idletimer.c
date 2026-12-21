@@ -102,6 +102,23 @@ static bool show_timeout_warning_screen(void)
     return ret;
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+static void s3pro_idle_delay(const TickType_t delay)
+{
+    const TickType_t start = xTaskGetTickCount();
+    TickType_t elapsed = 0;
+    while (elapsed < delay) {
+        const TickType_t remaining = delay - elapsed;
+        const TickType_t interval = SECS_TO_TICKS(2);
+        vTaskDelay(remaining < interval ? remaining : interval);
+        s3pro_auto_brightness_poll();
+        elapsed = xTaskGetTickCount() - start;
+    }
+}
+#else
+#define s3pro_idle_delay(delay) vTaskDelay(delay)
+#endif
+
 // The idle timer task - loops, waking periodically to check the time since
 // the last registered user activity.  If sufficiently long ago, deactivates
 // the device, after having displayed a warning/cancel screen for a few seconds.
@@ -144,7 +161,7 @@ static void idletimer_task(void* ignore)
                 if (acted || get_last_registered_activity(false) > checktime) {
                     // User pressed something or message arrived - sleep until the next check
                     JADE_LOGI("Cancelling idle-timeout, next check in %lu", period);
-                    vTaskDelay(period);
+                    s3pro_idle_delay(period);
                     continue;
                 }
 
@@ -194,7 +211,7 @@ static void idletimer_task(void* ignore)
             ? projected_timeout_time - checktime
             : period;
         JADE_LOGI("Next check in %lu", delay);
-        vTaskDelay(delay);
+        s3pro_idle_delay(delay);
     }
 }
 

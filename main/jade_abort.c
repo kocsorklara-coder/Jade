@@ -17,6 +17,11 @@ static bool abort_display_attempted = false;
 
 void jade_abort(const char* file, const int line_n)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    // Static code location only; do not record registers, memory or payloads.
+    void s3pro_trace_abort(const char* file, int line);
+    s3pro_trace_abort(file, line_n);
+#endif
     // Clear sensitive data
     keychain_clear();
     sensitive_clear_stack();

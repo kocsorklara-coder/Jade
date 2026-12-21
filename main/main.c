@@ -290,6 +290,7 @@ static void boot_process(void)
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
     // Confirm only once hardware/entropy, wallet and BLE startup have completed.
     validate_running_image(true);
+    s3pro_power_runtime_ready();
 #endif
 
     // Check if the user had clicked.
@@ -319,6 +320,10 @@ static void start_dashboard(void)
 
 void app_main(void)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    void s3pro_camera_trace_boot(void);
+    s3pro_camera_trace_boot();
+#endif
     ensure_boot_flags();
     random_start_collecting();
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)

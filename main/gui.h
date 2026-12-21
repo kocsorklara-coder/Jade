@@ -470,6 +470,7 @@ void gui_update_picture(gui_view_node_t* node, const Picture* picture, bool repa
 // Serialize camera preview-buffer writes with the GUI render task.
 void gui_s3pro_preview_lock(void);
 void gui_s3pro_preview_unlock(void);
+void gui_s3pro_camera_set_light_visible(gui_view_node_t* icon, bool visible);
 #endif
 
 void gui_repaint(gui_view_node_t* node);

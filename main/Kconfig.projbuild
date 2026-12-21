@@ -189,6 +189,14 @@ menu "Blockstream Jade"
         depends on BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA && DISPLAY_TOUCH_DIRECT
         default n
 
+    config S3PRO_BACKLIGHT_PWM
+        bool "T-Display S3 Pro V1.0 PWM backlight (V1.1 uses pulse dimming)"
+        depends on BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+        default n
+        help
+            Enable only for the V1.0 PCB. V1.1 uses a 16-step pulse-controlled
+            constant-current driver. Check the PCB version before selecting.
+
     config DISPLAY_SPI_CLOCK
         int "SPI Clock"
         default 40000000 if BOARD_TYPE_JADE_V2_ANY || BOARD_TYPE_M5_CORES3 || BOARD_TYPE_TTGO_TWATCHS3 || BOARD_TYPE_WS_TOUCH_LCD35
