@@ -10,6 +10,9 @@
 #include <wally_core.h>
 
 #include "display.h"
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_FULL_FRAME_BUFFER)
+#include "display_hw.h"
+#endif
 
 #include "ble/ble.h"
 #include "button_events.h"
@@ -619,12 +622,13 @@ static bool select_next(gui_activity_t* activity)
 }
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-// Only explicitly marked final transaction/message approvals permit a hold.
+// Only final transaction/message approvals and explicit SD formatting permit a hold.
 // All other critical events (including OTA) remain physical-only.
 static bool s3pro_hold_allowed(const struct view_node_button_data* data)
 {
     return data->is_critical && (data->click_event_id == BTN_SIGNTX_ACCEPT
-        || data->click_event_id == BTN_SIGNMSG_ACCEPT);
+        || data->click_event_id == BTN_SIGNMSG_ACCEPT
+        || data->click_event_id == BTN_SETTINGS_SDCARD_FORMAT_CONFIRM);
 }
 #endif
 
@@ -647,6 +651,11 @@ static void select_action(gui_activity_t* activity, const gui_view_node_t* touch
                 && !(held && s3pro_hold_allowed(data)))
             || data->click_event_id == BTN_SIGNIDENTITY_ACCEPT || data->click_event_id == BTN_ACCEPT_SIGNATURE
             || data->click_event_id == BTN_OTA_ACCEPT)) {
+        return;
+    }
+    // Formatting is deliberately hold-only: a physical click cannot bypass the countdown.
+    if (data->click_event_id == BTN_SETTINGS_SDCARD_FORMAT_CONFIRM && (!touch_node || !held
+            || !s3pro_hold_allowed(data))) {
         return;
     }
     if (data->click_event_id == BTN_S3PRO_CAMERA_LIGHT && !current->node->is_active) {
@@ -2675,6 +2684,10 @@ static bool update_status_bar(const bool force_redraw)
     return updated;
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#include "s3pro_fluid_gui.inc"
+#endif
+
 // Process queue of jobs - always drain entire queue
 static size_t handle_gui_input_queue(bool* switched_activities)
 {
@@ -2723,6 +2736,9 @@ static size_t handle_gui_input_queue(bool* switched_activities)
 
             // Set the current_activity to the new one, and render it
             current_activity = job->new_activity;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            fluid_activity_changed();
+#endif
 
             // If passed a 'to_free' list, free these activities now.
             // This does not really need to be protected by the semaphore - however we want to
@@ -2861,6 +2877,10 @@ static void gui_task(void* args)
             }
         }
 #endif
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        // Composite only the dedicated dashboard region, on the GUI task.
+        if (fluid_update()) { updated = true; }
+#endif
         // Update status bar if required
         S3PRO_GUI_TRACE(6);
         const bool force_redraw = false;
@@ -2980,6 +3000,7 @@ typedef struct {
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
     TickType_t last_sample;
     bool camera_qr;
+    bool fluid_home_press;
     uint32_t camera_generation;
     int32_t camera_event;
 #endif
@@ -2991,6 +3012,13 @@ static touch_press_t touch_press = { 0 };
 void gui_touch_cancel(void)
 {
     s3pro_set_hold_progress(0);
+    if (touch_press.fluid_home_press) {
+        JADE_SEMAPHORE_TAKE(gui_mutex);
+        s3pro_fluid_cancel(&fluid);
+        fluid_open_pending = false;
+        fluid_dirty = true;
+        JADE_SEMAPHORE_GIVE(gui_mutex);
+    }
     touch_press = (touch_press_t){ 0 };
 }
 
@@ -3213,6 +3241,52 @@ static void s3pro_camera_touch(const s3pro_camera_hits_t* hits, uint16_t x, uint
 }
 #endif
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+// A gesture captured on the dashboard is consumed until release, even if a
+// companion request changes the activity. Never synthesize a generic click.
+static bool fluid_touch(uint16_t x, uint16_t y, bool pressed, bool woke)
+{
+    const bool captured = touch_press.fluid_home_press;
+    if (!captured && (touch_press.is_pressed || !pressed
+        || !__atomic_load_n(&fluid_active, __ATOMIC_ACQUIRE))) { return false; }
+    JADE_SEMAPHORE_TAKE(gui_mutex);
+    const bool active = current_activity == fluid_home && fluid_area && !fluid_area->is_first_render;
+    if (!captured && !active) {
+        JADE_SEMAPHORE_GIVE(gui_mutex);
+        return false;
+    }
+    const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    const dispWin_t* a = &fluid_area->padded_constraints;
+    const bool inside = active && x >= a->x1 && x < a->x2 && y >= a->y1 && y < a->y2;
+    const int pitch = fluid_pitch(a);
+    if (!captured) {
+        touch_press = (touch_press_t){ .is_pressed = true, .fluid_home_press = true,
+            .is_done = woke || !inside || pitch <= 0 || fluid_open_pending };
+        if (!touch_press.is_done) { s3pro_fluid_begin(&fluid, x, y, now); }
+    } else if (!active || !fluid.dragging || !inside) {
+        // Invalidate a press that crosses an activity boundary or leaves the area.
+        touch_press.is_done = true;
+        if (fluid.dragging) { s3pro_fluid_cancel(&fluid); fluid_dirty = true; }
+    } else if (!touch_press.is_done && pressed) {
+        const int before = fluid.pos;
+        s3pro_fluid_drag(&fluid, x, y, now, pitch);
+        if (fluid.pos != before) { fluid_dirty = true; }
+    } else if (!touch_press.is_done && !pressed) {
+        // Include the last reported coordinate; do not turn a swipe into a tap.
+        s3pro_fluid_drag(&fluid, x, y, now, pitch);
+        if (s3pro_fluid_release(&fluid, x, now, (a->x1 + a->x2)/2, pitch)) {
+            fluid_open_pending = true;
+            // Dashboard polls this home-only latch. No GUI_EVENT can escape to another screen.
+        }
+        s3pro_fluid_normalize(&fluid);
+        fluid_dirty = true;
+    }
+    if (!pressed) { touch_press = (touch_press_t){ 0 }; }
+    JADE_SEMAPHORE_GIVE(gui_mutex);
+    return true;
+}
+#endif
+
 // Called on every touchscreen poll with the current touch state - 'is_pressed'
 // is false for presses that started on the virtual button strip, as those are
 // the classic prev/select/next buttons, handled by the input code.
@@ -3224,6 +3298,7 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
     const uint16_t hit_x = gui_orientation_flipped ? CONFIG_DISPLAY_WIDTH - 1 - x : x;
     const bool woke = is_pressed && !touch_press.is_pressed && idletimer_register_activity(true);
+    if (fluid_touch(hit_x, y, is_pressed, woke)) { return; }
     const s3pro_camera_hits_t hits = s3pro_read_camera_hits();
     if (hits.active) {
         s3pro_camera_touch(&hits, hit_x, y, is_pressed, woke);

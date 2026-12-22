@@ -26,7 +26,7 @@ bool show_multisig_activity(const char* multisig_name, bool is_sorted, uint32_t 
 static int register_multisig(const char* multisig_name, const network_t network_id,
     const script_variant_t script_variant, const bool sorted, const uint32_t threshold, const signer_t* signers,
     const size_t num_signers, const uint8_t* master_blinding_key, const size_t master_blinding_key_len,
-    const char** errmsg)
+    const bool from_sd, const char** errmsg)
 {
     JADE_ASSERT(multisig_name);
     JADE_ASSERT(is_multisig(script_variant));
@@ -86,6 +86,11 @@ static int register_multisig(const char* multisig_name, const network_t network_
             goto cleanup;
         }
         free(existing);
+        if (from_sd) {
+            *errmsg = "Wallet name already exists";
+            retval = CBOR_RPC_BAD_PARAMETERS;
+            goto cleanup;
+        }
     } else {
         // Not overwriting an existing record - check storage slot available
         if (storage_get_multisig_registration_count() >= MAX_MULTISIG_REGISTRATIONS) {
@@ -115,6 +120,20 @@ static int register_multisig(const char* multisig_name, const network_t network_
         *errmsg = "User declined to register multisig";
         retval = CBOR_RPC_USER_CANCELLED;
         goto cleanup;
+    }
+
+    if (from_sd) {
+#ifdef CONFIG_DEBUG_UNATTENDED_CI
+        *errmsg = "SD registration disabled in unattended builds";
+        retval = CBOR_RPC_USER_CANCELLED;
+        goto cleanup;
+#endif
+        const char* message[] = { "Verify all cosigners.", "Save multisig wallet?", "Use physical button." };
+        if (!await_yesno_activity_critical("Save Multisig", message, 3, false, NULL)) {
+            *errmsg = "User declined to register multisig";
+            retval = CBOR_RPC_USER_CANCELLED;
+            goto cleanup;
+        }
     }
 
     JADE_LOGD("User accepted multisig");
@@ -190,7 +209,7 @@ static bool split_line(
     // Split into name/value
     const char* p = memchr(ptr, ':', eol - ptr);
     if (!p || p <= ptr) {
-        JADE_LOGW("Mising delimiter in multisig file line: %.*s", eol - ptr, ptr);
+        JADE_LOGW("Missing multisig field delimiter");
         return false;
     }
     *name_len = p - ptr;
@@ -203,7 +222,7 @@ static bool split_line(
     // Fail if value too long
     *written = eol - p;
     if (!*written || *written >= output_len) {
-        JADE_LOGW("Item value missing or too long in multisig file line: %.*s", eol - ptr, ptr);
+        JADE_LOGW("Missing or overlong multisig field");
         return false;
     }
 
@@ -228,7 +247,8 @@ static bool split_line(
 #define HAVE_FIELDS(fields_read, mask) ((fields_read & mask) == mask)
 
 // Function to read a multisig file, and if possible register the multisig
-int register_multisig_file(const char* multisig_file, const size_t multisig_file_len, const char** errmsg)
+static int register_multisig_file_impl(const char* multisig_file, const size_t multisig_file_len,
+    const bool from_sd, const char** errmsg)
 {
     JADE_ASSERT(multisig_file);
     JADE_ASSERT(multisig_file_len);
@@ -277,13 +297,11 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
     const char* const eof = multisig_file + multisig_file_len;
 
     while (get_next_line(&read_ptr, &eol, eof)) {
-        JADE_LOGI("Processing line: %.*s", eol - read_ptr, read_ptr);
-
         size_t name_len = 0;
         size_t value_len = 0;
         char value[128]; // should be sufficient for all valid values - eg. xpub
         if (!split_line(read_ptr, eol, &name_len, value, sizeof(value), &value_len) || !value_len) {
-            JADE_LOGE("Failed to process multisig file line: %.*s", eol - read_ptr, read_ptr);
+            JADE_LOGE("Invalid multisig file field");
             *errmsg = "Invalid multisig file";
             goto cleanup;
         }
@@ -311,10 +329,10 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
 
             if (value_len > sizeof(multisig_name) - 1) {
                 name_truncated = true;
-                JADE_LOGW("Multisig name too long - truncating: '%s' to '%s'", value, multisig_name);
+                JADE_LOGW("Multisig name truncated");
             }
             if (!storage_key_name_valid(multisig_name)) {
-                JADE_LOGE("Invalid multisig name: %s", multisig_name);
+                JADE_LOGE("Invalid multisig name");
                 *errmsg = "Invalid multisig name";
                 goto cleanup;
             }
@@ -330,7 +348,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
             char* space1 = memchr(value, ' ', value_len);
             char* space2 = space1 ? memchr(space1 + 1, ' ', value_end - (space1 + 1)) : NULL;
             if (!space1 || !space2 || space1 > value_end || space2 > value_end) {
-                JADE_LOGE("Invalid multisig policy: %s", value);
+                JADE_LOGE("Invalid multisig policy");
                 *errmsg = "Invalid multisig policy";
                 goto cleanup;
             }
@@ -346,7 +364,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
             nsigners = strtoul(space2 + 1, &end2, 10);
             if (!threshold || !nsigners || threshold > nsigners || nsigners > MAX_ALLOWED_SIGNERS || end1 != space1
                 || end2 != value_end || strcasecmp(space1 + 1, "of")) {
-                JADE_LOGE("Invalid multisig policy %s %s %s", value, space1, space2);
+                JADE_LOGE("Invalid multisig policy");
                 *errmsg = "Invalid multisig policy";
                 goto cleanup;
             }
@@ -370,7 +388,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
             } else if (!strcasecmp(value, "P2SH")) {
                 script_variant = MULTI_P2SH;
             } else {
-                JADE_LOGE("Invalid multisig format: %s", value);
+                JADE_LOGE("Invalid multisig format");
                 *errmsg = "Invalid multisig format";
                 goto cleanup;
             }
@@ -388,7 +406,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
             } else if (!strcasecmp(value, "FALSE")) {
                 sorted = false;
             } else {
-                JADE_LOGE("Invalid sorted flag: %s", value);
+                JADE_LOGE("Invalid sorted flag");
                 *errmsg = "Invalid sorted flag";
                 goto cleanup;
             }
@@ -400,13 +418,18 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
                 goto cleanup;
             }
 
+            if (from_sd) {
+                *errmsg = "Bitcoin multisig only";
+                goto cleanup;
+            }
+
             // Master blinding key
             size_t written = 0;
             if (value_len != 2 * sizeof(blinding_key_bytes)
                 || wally_hex_n_to_bytes(value, value_len, blinding_key_bytes, sizeof(blinding_key_bytes), &written)
                     != WALLY_OK
                 || written != sizeof(blinding_key_bytes)) {
-                JADE_LOGE("Error in master blinding key hex: %s", value);
+                JADE_LOGE("Invalid blinding key");
                 *errmsg = "Invalid master blinding key";
                 goto cleanup;
             }
@@ -418,7 +441,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
             // NOTE: allowed to see derivation element multiple times (eg once per signer)
             if (!wallet_bip32_path_from_str(value, value_end - value, path, sizeof(path) / sizeof(path[0]), &path_len)
                 || !path_len) {
-                JADE_LOGE("Invalid derivation path: %s", value);
+                JADE_LOGE("Invalid derivation path");
                 *errmsg = "Invalid derivation path";
                 goto cleanup;
             }
@@ -445,7 +468,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
                     read_ptr, name_len, signers[isigner].fingerprint, sizeof(signers[isigner].fingerprint), &written)
                     != WALLY_OK
                 || written != BIP32_KEY_FINGERPRINT_LEN) {
-                JADE_LOGE("Error in fingerprint hex: %.*s", name_len, read_ptr);
+                JADE_LOGE("Invalid signer fingerprint");
                 *errmsg = "Invalid signer fingerprint";
                 goto cleanup;
             }
@@ -467,9 +490,23 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
                 || wally_base58_to_bytes(value, BASE58_FLAG_CHECKSUM, serialised, sizeof(serialised), &written)
                     != WALLY_OK
                 || written != BIP32_SERIALIZED_LEN) {
-                JADE_LOGE("Invalid xpub: %s", value);
+                JADE_LOGE("Invalid xpub");
                 *errmsg = "Invalid signer xpub";
                 goto cleanup;
+            }
+
+            if (from_sd) {
+                const uint32_t coin = network_id == NETWORK_BITCOIN ? 0x80000000u : 0x80000001u;
+                const uint32_t type = script_variant == MULTI_P2WSH ? 0x80000002u : 0x80000001u;
+                if (!sorted || (script_variant != MULTI_P2WSH && script_variant != MULTI_P2WSH_P2SH)
+                    || path_len != 4 || path[0] != 0x80000030u || path[1] != coin
+                    || !(path[2] & 0x80000000u) || path[3] != type
+                    || memcmp(serialised, xpub_version, sizeof(xpub_version))
+                    || (serialised[45] != 0x02 && serialised[45] != 0x03)) {
+                    *errmsg = "Standard BIP48 xpubs only";
+                    wally_bzero(serialised, sizeof(serialised));
+                    goto cleanup;
+                }
             }
 
             // Wally only supports xpub and tpub prefixes, so force these prefix bytes
@@ -484,11 +521,10 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
                 char* xpub = NULL;
                 memcpy(serialised, xpub_version, sizeof(xpub_version));
                 if (wally_base58_from_bytes(serialised, written, BASE58_FLAG_CHECKSUM, &xpub) != WALLY_OK || !xpub) {
-                    JADE_LOGE("Problem overwriting xpub version: %s", value);
+                    JADE_LOGE("Problem overwriting xpub version");
                     *errmsg = "Invalid signer xpub";
                     goto cleanup;
                 }
-                JADE_LOGI("new xpub: %s", xpub);
 
                 const size_t new_len = strlen(xpub);
                 JADE_ASSERT(new_len < sizeof(signers[isigner].xpub));
@@ -503,7 +539,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
             signers[isigner].path_len = 0;
             ++isigner;
         } else {
-            JADE_LOGE("Unexpected line in multisig file: %.*s", eol - read_ptr, read_ptr);
+            JADE_LOGE("Unexpected multisig file field");
             *errmsg = "Invalid multisig file";
             goto cleanup;
         }
@@ -522,13 +558,18 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
         goto cleanup;
     }
 
+    if (from_sd && (!sorted || nsigners < 2)) {
+        *errmsg = "Sorted multisig required";
+        goto cleanup;
+    }
+
     // If 'name' was truncated, ask user to confirm
     if (name_truncated) {
         JADE_ASSERT(strlen(multisig_name) == sizeof(multisig_name) - 1);
 
         const char* question[] = { "Multisig record name", "too long! Truncate to", "15 characters?" };
         if (!await_yesno_activity("Confirm Multisig", question, 3, false, NULL)) {
-            JADE_LOGW("User declined truncating multisig record name to: %s", multisig_name);
+            JADE_LOGW("User declined truncating multisig name");
             *errmsg = "Invalid multisig name";
             goto cleanup;
         }
@@ -536,7 +577,7 @@ int register_multisig_file(const char* multisig_file, const size_t multisig_file
 
     // Try to register multisig!
     retval = register_multisig(multisig_name, network_id, script_variant, sorted, threshold, signers, nsigners,
-        blinding_key, blinding_key_len, errmsg);
+        blinding_key, blinding_key_len, from_sd, errmsg);
     if (retval) {
         JADE_LOGE("Failed to register multisig record: %s", *errmsg);
         goto cleanup;
@@ -546,6 +587,18 @@ cleanup:
     free(signers);
     return retval;
 }
+
+int register_multisig_file(const char* multisig_file, const size_t multisig_file_len, const char** errmsg)
+{
+    return register_multisig_file_impl(multisig_file, multisig_file_len, false, errmsg);
+}
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+int register_multisig_file_sd(const char* multisig_file, const size_t multisig_file_len, const char** errmsg)
+{
+    return register_multisig_file_impl(multisig_file, multisig_file_len, true, errmsg);
+}
+#endif
 
 // Helper to collect signers' details from input cbor message
 static void get_signers_allocate(const char* field, const CborValue* value, signer_t** data, size_t* written)
@@ -723,7 +776,7 @@ void register_multisig_process(void* process_ptr)
     jade_process_free_on_exit(process, signers);
 
     const int errcode = register_multisig(multisig_name, network_id, script_variant, sorted, threshold, signers,
-        num_signers, master_blinding_key, master_blinding_key_len, &errmsg);
+        num_signers, master_blinding_key, master_blinding_key_len, false, &errmsg);
     if (errcode) {
         jade_process_reject_message(process, errcode, errmsg);
         goto cleanup;

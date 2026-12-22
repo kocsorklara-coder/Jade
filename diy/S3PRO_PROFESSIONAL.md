@@ -9,14 +9,17 @@ This experimental community fork targets the LilyGO T-Display S3 Pro Camera with
 - Camera and Bluetooth coexistence fixes, fast preview, bounded frame recovery and numeric diagnostics.
 - OV5640 autofocus with verified burst upload and native fallback; GC0308 remains fixed-focus.
 - Adjustable display brightness, battery/charging readout, power management and external-power-aware camera lamp.
-- Security Center (actual secure boot, flash-encryption mode and eFuse readout); Hardware Diagnostics. Both are accessible before loading a seed via Options → Device → Info. Security Center is also accessible via Options → Device → Settings. The Security Center also displays the approval policy, compile-time interface/debug flags, running firmware version and app ELF SHA-256 (not the signed OTA file hash).
+- Security Center (actual secure boot, flash-encryption mode and eFuse readout); Hardware Diagnostics. Both are accessible before loading a seed via Options → Device → Security Center / Diagnostics. Security Center also has a dedicated home-screen shortcut. The Security Center also displays the approval policy, compile-time interface/debug flags, running firmware version and app ELF SHA-256 (not the signed OTA file hash).
 - S3 Pro final transaction and message confirmation: physical button or an uninterrupted three-second touch hold with visible countdown. Other marked critical controls, including OTA approval, require the physical button on S3 Pro. A cancelled, interrupted or moved hold must not authorize. Explicit message-signing confirmation is required even for GDK login challenges on S3 Pro, which may change the companion-app flow.
 - Multisig Center: display the registered script variant, threshold, signer order and whether the reviewed signer is identified as this wallet. These are review aids, not a substitute for checking every cosigner key and derivation against an independently trusted wallet policy.
 - Storage PSBT handling: reject malformed binary SD PSBTs instead of falling back to base64, and clear the allocated file buffers and serialized output after use.
 - QR illumination/contrast hints, without modifying QR payloads or the entropy collection path.
-- Experimental microSD support: card information, PSBT signing/export, single-signer xpub export and standard sorted BIP48 Bitcoin multisig descriptor export. Existing signing confirmations remain required. No USB-host/OTG activation is introduced by these SD actions.
+- **microSD Center 2.0:** Card Tools (capacity, free/used space, help and FAT32 format), Bitcoin PSBT signing, checksummed singlesig descriptor export with receive/change branches, Coldcard-style multisig configuration import, and standard sorted BIP48 Bitcoin multisig descriptor export from Registered Wallets. Formatting erases card files only and requires a deliberate uninterrupted three-second on-screen hold. Wallet-dependent operations require a loaded wallet; existing signing confirmations remain required. No USB-host/OTG activation is introduced by these SD actions.
+- **Unified Menu 3.0:** Device, microSD Center, Wallet and Authentication remain discoverable before setup, while locked, and when unlocked. Wallet-bound actions have explicit authorization checks. Hardware-only settings and card tools are accessible without a loaded seed.
+- **Professional Fluid Navigation 1.0:** Five state-dependent home cards (Set Up Jade/Ready/Session, Scan SeedQR/QR Mode/Scan QR, Options, Security, microSD), two-way continuous looping, finger tracking, momentum and snap-to-card animation. Touch release on the settled center card opens that menu; side taps and swipes navigate without creating a generic confirmation event. Existing physical navigation and approval policies are preserved.
+- **Professional Graphics 2.0:** Theme-aware full-color rounded cards, smooth RGB565 gradients with ordered dithering, original 64×64 antialiased icons, antialiased labels, and animated scaling. All five existing Jade themes and the original status bar/footer are preserved. Assets are compiled into flash (approximately 29 KiB of coverage data); no additional framebuffer is allocated.
 
-Touch, camera, Bluetooth, AF, lamp, Security Center and diagnostic screens have been exercised by the contributor on hardware across the preceding development builds. A microSD card was not available for end-to-end testing: **PSBT signing and Sparrow import remain experimental**. Test with disposable wallets and test transactions; independently verify receive/change addresses and transaction outputs. The published branch reproduces the source patches and build fix, not a byte-for-byte verified binary. The final combined approval, multisig and Security Center changes were reported working by the contributor; no independent audit or fresh full ESP-IDF build has been performed for this publication. MicroSD compatibility remains subject to end-to-end testing.
+Touch, camera, Bluetooth, AF, lamp, Security Center and diagnostic screens have been exercised by the contributor on hardware across development builds. The contributor also reported microSD recognition and descriptor export, and confirmed the unified menu, Fluid Navigation and Graphics 2.0 on the device after local builds and signed OTA updates. **PSBT signing, multisig import/export, formatting and end-to-end Sparrow compatibility have not been independently verified here.** Test with disposable wallets and test transactions; independently verify receive/change addresses and transaction outputs. This branch publishes the implemented source, not a byte-for-byte verified binary or an independent security audit. Host tests exercise menu authorization, SD helpers, gesture isolation, graphics clipping and framebuffer bounds; they do not replace device tests.
 
 ## Build (Windows ESP-IDF command prompt)
 
@@ -72,14 +75,27 @@ COM9 is only an example. The serial OTA preflight waits for the connection to se
 ## Test checklist
 
 - Security Center: Secure Boot V2 enabled, Flash Encryption Release, Pad JTAG hard disabled, USB JTAG disabled, ROM Download disabled. Per-interface ROM download fuses can be clear when the global disable fuse is set.
-- Before importing a seed, check Options → Device → Info (Firmware Version, Device Info, Security Center and Hardware Diagnostics), and Options → Device → Settings → Security Center. The uninitialized Device menu has only Settings and Info; no additional Factory Reset route is introduced.
+- Before importing a seed, check the Security and microSD home shortcuts, and Options → Device → Settings / Security Center / Diagnostics / System Info. Verify that wallet-dependent operations request wallet loading or unlocking, and that card tools remain available. Factory Reset stays available in the startup Boot Menu; its Settings entry appears only for configured devices or a loaded wallet.
+- Scroll the five home cards both directions through the wrap point; verify momentum, snap, wake-only taps, side taps, physical buttons and all five themes. A swipe or an interrupted press must never activate a confirmation screen.
 - Test touch in menus and while scanning QR, HOME cancellation of unconfirmed settings, camera rotation, Bluetooth on/off and repeated camera open/close.
 - On a disposable wallet, verify final transaction/message approval accepts a deliberate uninterrupted 3-second hold or physical button, and rejects taps, cancelled/moved holds and presses across activity switches. Verify OTA and other physical-only approvals cannot be triggered by touch. Test explicit GDK login confirmation, as well as PSBT fee warnings.
 - Verify multisig threshold, script variant, key order and signer fingerprints against the independently exported coordinator policy. Verify that app ELF SHA-256 is labeled separately from OTA binary SHA-256.
 - Verify that the startup and home-screen wordmarks remain warm gold after selecting a different menu theme.
 - Confirm GC0308 vs OV5640 in Hardware Diagnostics after opening an interactive scan. Test OV5640 autofocus and external-power-dependent lamp.
-- For microSD, use a FAT32 card inserted before power-on. Do not insert sensitive seed files. Use disposable wallet data and small test transactions. Verify Sparrow addresses, receive/change branches, policies and signed PSBT outputs independently before using funds. Descriptor export is watch-only but reveals wallet history/address information; keep the card private.
+- For microSD, use a FAT32 card inserted before power-on. Do not insert sensitive seed files. Use disposable wallet data and small test transactions. Check Card Info and cancellation of Format microSD; format only an expendable card with stable power. Verify Sparrow addresses, receive/change branches, policies and signed PSBT outputs independently before using funds. Descriptor export is watch-only but reveals wallet history/address information; keep the card private.
 - Hardware Diagnostics reports numeric status only. It does not measure RNG entropy quality or certify the security of the device.
 
 No proximity-triggered privacy mode is implemented. No IMU-based face-down detection has been verified on this board.
 
+
+## Host regression tests
+
+From the repository root, with Python and a host C compiler available:
+
+```sh
+python tests/test_s3pro_sd_center_host.py
+python tests/test_s3pro_unified_menu_host.py
+python tests/test_s3pro_fluid_navigation_host.py
+```
+
+The graphics masks are generated by `tools/s3pro_fluid_art.py` (Pillow and DejaVu Sans Bold are needed only to regenerate artwork; the firmware build uses the checked-in header).

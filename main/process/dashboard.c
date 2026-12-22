@@ -87,7 +87,9 @@ typedef struct {
 } home_menu_item_t;
 
 // Menus for the HOME_SCREEN_TYPE_XXX values above
-#ifdef CONFIG_HAS_CAMERA
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#define NUM_HOME_SCREEN_MENU_ENTRIES 5
+#elif defined(CONFIG_HAS_CAMERA)
 #define NUM_HOME_SCREEN_MENU_ENTRIES 3
 #else
 #define NUM_HOME_SCREEN_MENU_ENTRIES 2
@@ -99,21 +101,36 @@ static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_H
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "Scan SeedQR", .btn_id = BTN_SCAN_SEEDQR },
 #endif
-        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
+        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        , { .symbol = "", .text = "Security", .btn_id = BTN_S3PRO_SECURITY_CENTER },
+        { .symbol = "", .text = "microSD", .btn_id = BTN_SETTINGS_USBSTORAGE }
+#endif
+    },
 
     // Initialised/Locked
     { { .symbol = "5", .text = "Ready", .btn_id = BTN_CONNECT },
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "QR Mode", .btn_id = BTN_QR_MODE },
 #endif
-        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
+        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        , { .symbol = "", .text = "Security", .btn_id = BTN_S3PRO_SECURITY_CENTER },
+        { .symbol = "", .text = "microSD", .btn_id = BTN_SETTINGS_USBSTORAGE }
+#endif
+    },
 
     // Active/Unlocked/Ready
     { { .symbol = "4", .text = "Session", .btn_id = BTN_SESSION },
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "Scan QR", .btn_id = BTN_SCAN_QR },
 #endif
-        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } }
+        { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        , { .symbol = "", .text = "Security", .btn_id = BTN_S3PRO_SECURITY_CENTER },
+        { .symbol = "", .text = "microSD", .btn_id = BTN_SETTINGS_USBSTORAGE }
+#endif
+    }
 };
 
 // The device name and running firmware info, loaded at startup
@@ -197,9 +214,16 @@ gui_activity_t* make_unlocked_settings_activity(void);
 gui_activity_t* make_wallet_settings_activity(void);
 gui_activity_t* make_device_settings_activity(void);
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-gui_activity_t* make_s3pro_uninitialised_device_settings_activity(void);
+gui_activity_t* make_s3pro_options_activity(void);
+gui_activity_t* make_s3pro_device_settings_activity(void);
+gui_activity_t* make_s3pro_preferences_activity(bool reset_available);
+gui_activity_t* make_s3pro_wallet_setup_activity(gui_view_node_t** network_type_item);
+gui_activity_t* make_s3pro_authentication_activity(bool pin_unlocked);
 #endif
 gui_activity_t* make_usbstorage_settings_activity(bool unlocked);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+gui_activity_t* make_s3pro_sd_tools_activity(void);
+#endif
 gui_activity_t* make_authentication_activity(bool initialised_and_pin_unlocked);
 gui_activity_t* make_prefs_settings_activity(bool initialised_and_locked, gui_view_node_t** qr_mode_network_item);
 gui_activity_t* make_display_settings_activity(void);
@@ -364,6 +388,7 @@ static const home_menu_item_t* get_selected_home_screen_menu_item(const home_men
     return menu_item;
 }
 
+#if !(defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT))
 static void update_home_screen_menu_entry(home_menu_entry_t* entry, const home_menu_item_t* item)
 {
     JADE_ASSERT(entry);
@@ -373,12 +398,20 @@ static void update_home_screen_menu_entry(home_menu_entry_t* entry, const home_m
     gui_update_text(entry->text, item->text);
 }
 
+#endif
+
 static void update_home_screen_menu(void)
 {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    const char* labels[5];
+    for (size_t i = 0; i < 5; ++i) { labels[i] = home_menu_items[home_screen_type][i].text; }
+    gui_s3pro_fluid_set_labels(labels);
+#else
     const home_menu_item_t* next_item = NULL;
     const home_menu_item_t* selected_item = get_selected_home_screen_menu_item(&next_item);
     update_home_screen_menu_entry(&home_screen_selected_entry, selected_item);
     update_home_screen_menu_entry(&home_screen_next_entry, next_item);
+#endif
 }
 
 // Function to print a pin into a char buffer.
@@ -1951,6 +1984,7 @@ static void handle_idle_timeout(void)
     }
 }
 
+#if !(defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT))
 static void update_home_screen_item_highlight_color(gui_view_node_t* item)
 {
     JADE_ASSERT(item);
@@ -1958,6 +1992,8 @@ static void update_home_screen_item_highlight_color(gui_view_node_t* item)
     JADE_ASSERT(item->parent->kind == FILL);
     gui_set_color(item->parent, gui_get_highlight_color());
 }
+
+#endif
 
 static void handle_display_theme(void)
 {
@@ -2019,8 +2055,10 @@ static void handle_display_theme(void)
         storage_set_gui_flags(new_gui_flags);
 
         // Also update top-level (long-lived) home screen with new colors
+#if !(defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT))
         update_home_screen_item_highlight_color(home_screen_selected_entry.symbol);
         update_home_screen_item_highlight_color(home_screen_selected_entry.text);
+#endif
     }
 }
 
@@ -2456,6 +2494,10 @@ static gui_activity_t* create_settings_menu(const bool startup_menu)
     if (startup_menu) {
         // Startup (click on splash screen) menu
         act = make_startup_options_activity();
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    } else {
+        act = make_s3pro_options_activity();
+#else
     } else if (keychain_get()) {
         // Unlocked Jade - main settings
         act = make_unlocked_settings_activity();
@@ -2465,15 +2507,62 @@ static gui_activity_t* create_settings_menu(const bool startup_menu)
     } else {
         // Uninitialised Jade - no wallet set
         act = make_uninitialised_settings_activity();
+#endif
     }
     return act;
 }
 
-static void handle_settings(const bool startup_menu)
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+static bool s3pro_require_wallet(void)
+{
+    if (keychain_get()) {
+        return true;
+    }
+    if (keychain_has_pin()) {
+        await_message_2("Wallet is locked.", "Unlock Jade first.");
+    } else {
+        await_message_2("No wallet loaded.", "Load a wallet first.");
+    }
+    return false;
+}
+
+static bool s3pro_pin_wallet_unlocked(void)
+{
+    return keychain_get() && keychain_has_pin() && !keychain_has_temporary();
+}
+
+static bool s3pro_require_pin_wallet(void)
+{
+    if (s3pro_pin_wallet_unlocked()) {
+        return true;
+    }
+    await_message_2("PIN wallet required.", "Unlock with PIN first.");
+    return false;
+}
+
+static gui_activity_t* s3pro_wallet_setup_menu(gui_view_node_t** network_type_item)
+{
+    *network_type_item = NULL;
+    gui_activity_t* act = make_s3pro_wallet_setup_activity(
+        keychain_get() && keychain_get_userdata() == SOURCE_INTERNAL ? network_type_item : NULL);
+    if (*network_type_item) {
+        update_network_menu_label(*network_type_item);
+    }
+    return act;
+}
+#endif
+
+static void handle_settings_from(const bool startup_menu, const bool sd_shortcut)
 {
     // Create the appropriate 'Settings' menu
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_activity_t* act = sd_shortcut ? make_usbstorage_settings_activity(keychain_get()) : create_settings_menu(startup_menu);
+#else
+    (void)sd_shortcut;
     gui_activity_t* act = create_settings_menu(startup_menu);
+#endif
 
+#if !defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
     // hw initialised but not unlocked/no wallet loaded
     const bool hw_locked_initialised = !keychain_get() && keychain_has_pin();
 
@@ -2485,6 +2574,7 @@ static void handle_settings(const bool startup_menu)
 
     // hw initialised with internal message source (ie. QR-mode)
     const bool hw_qr_mode = keychain_get() && keychain_get_userdata() == SOURCE_INTERNAL;
+#endif
     gui_view_node_t* network_type_item = NULL;
 
     // NOTE: menu navigation frees prior screens, as the navigation is
@@ -2519,6 +2609,9 @@ static void handle_settings(const bool startup_menu)
         case BTN_SETTINGS_PINSERVER_EXIT:
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
         case BTN_SETTINGS_USBSTORAGE_EXIT:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (sd_shortcut) { done = true; break; }
+#endif
 #endif
             // Change to base 'Settings' menu
             act = create_settings_menu(startup_menu);
@@ -2528,13 +2621,22 @@ static void handle_settings(const bool startup_menu)
             act = make_wallet_settings_activity();
             break;
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        case BTN_S3PRO_WALLET_SETUP:
+            act = s3pro_wallet_setup_menu(&network_type_item);
+            break;
+
+        case BTN_S3PRO_WALLET_SETUP_BACK:
+            network_type_item = NULL;
+            act = make_wallet_settings_activity();
+            break;
+#endif
+
         case BTN_SETTINGS_DEVICE:
         case BTN_SETTINGS_INFO_EXIT:
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
         case BTN_SETTINGS_PREFS_EXIT:
-            // Device is now reachable from Options even without a loaded seed.
-            act = hw_locked_uninitialised ? make_s3pro_uninitialised_device_settings_activity()
-                                          : make_device_settings_activity();
+            act = make_s3pro_device_settings_activity();
             break;
 #else
             // Change to 'Device' menu
@@ -2556,10 +2658,7 @@ static void handle_settings(const bool startup_menu)
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
         case BTN_S3PRO_PREFS_SECURITY_CENTER:
             s3pro_show_security_center();
-            act = make_prefs_settings_activity(hw_locked_initialised, hw_qr_mode ? &network_type_item : NULL);
-            if (network_type_item) {
-                update_network_menu_label(network_type_item);
-            }
+            act = make_s3pro_preferences_activity(keychain_get() || keychain_has_pin());
             break;
         case BTN_S3PRO_BOOT_SECURITY_CENTER:
             s3pro_show_security_center();
@@ -2567,11 +2666,11 @@ static void handle_settings(const bool startup_menu)
             break;
         case BTN_S3PRO_SECURITY_CENTER:
             s3pro_show_security_center();
-            act = make_info_activity(running_app_info.version);
+            act = make_s3pro_device_settings_activity();
             break;
         case BTN_S3PRO_DIAGNOSTICS:
             s3pro_show_diagnostics();
-            act = make_info_activity(running_app_info.version);
+            act = make_s3pro_device_settings_activity();
             break;
 #endif
         case BTN_SETTINGS_DEVICE_INFO:
@@ -2581,12 +2680,16 @@ static void handle_settings(const bool startup_menu)
 
         case BTN_SETTINGS_PREFS:
         case BTN_SETTINGS_DISPLAY_EXIT:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            act = make_s3pro_preferences_activity(keychain_get() || keychain_has_pin());
+#else
             // Change to 'Preferences' menu (Settings)
             // Only pass the qr_mode_network_item if we're in QR mode
             act = make_prefs_settings_activity(hw_locked_initialised, hw_qr_mode ? &network_type_item : NULL);
             if (network_type_item) {
                 update_network_menu_label(network_type_item);
             }
+#endif
             break;
 
         case BTN_SETTINGS_DISPLAY:
@@ -2596,17 +2699,33 @@ static void handle_settings(const bool startup_menu)
 
         case BTN_SETTINGS_AUTHENTICATION:
         case BTN_SETTINGS_OTP_EXIT:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+#else
             // Change to 'Authentication' menu
             act = make_authentication_activity(hw_pin_unlocked);
+#endif
             break;
 
         case BTN_SETTINGS_OTP:
         case BTN_SETTINGS_OTP_NEW_EXIT:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!s3pro_require_wallet()) {
+                act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+                break;
+            }
+#endif
             // Change to 'OTP' menu
             act = make_otp_activity();
             break;
 
         case BTN_SETTINGS_OTP_NEW:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!s3pro_require_wallet()) {
+                act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+                break;
+            }
+#endif
             // Change to 'New OTP' menu
             act = make_new_otp_activity();
             break;
@@ -2644,7 +2763,16 @@ static void handle_settings(const bool startup_menu)
             break;
 
         case BTN_SETTINGS_NETWORK_TYPE:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (keychain_get() && keychain_get_userdata() == SOURCE_INTERNAL && network_type_item) {
+                handle_network_type(network_type_item);
+            } else {
+                await_message_2("QR wallet required.", "Unlock in QR mode.");
+            }
+            act = s3pro_wallet_setup_menu(&network_type_item);
+#else
             handle_network_type(network_type_item);
+#endif
             break;
 
         case BTN_SETTINGS_BLE:
@@ -2652,12 +2780,31 @@ static void handle_settings(const bool startup_menu)
             break;
 
         case BTN_SETTINGS_CHANGE_PIN:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            // This existing route only schedules a change after successful PIN authentication.
+            if (!keychain_get() && keychain_has_pin()) {
+                handle_change_pin();
+            } else {
+                await_message_2("PIN wallet required.", "Set up or unlock Jade.");
+            }
+            act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+#else
             handle_change_pin();
+#endif
             break;
 
 #ifdef CONFIG_HAS_CAMERA
         case BTN_SETTINGS_CHANGE_PIN_QR:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (s3pro_require_pin_wallet()) {
+                done = handle_change_pin_qr();
+            }
+            if (!done) {
+                act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+            }
+#else
             done = handle_change_pin_qr();
+#endif
             break;
 #endif
 
@@ -2690,30 +2837,75 @@ static void handle_settings(const bool startup_menu)
             break;
 
         case BTN_SETTINGS_BIP39_PASSPHRASE:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!keychain_get()) {
+                handle_passphrase_prefs();
+            } else {
+                await_message_2("Log out first.", "For the next wallet login.");
+            }
+            act = s3pro_wallet_setup_menu(&network_type_item);
+#else
             // persist settings in storage
             handle_passphrase_prefs();
+#endif
             break;
 
         case BTN_SETTINGS_REGISTERED_WALLETS:
             // Potentially shows so many screens, menu screen will have been freed
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (s3pro_require_wallet()) {
+                handle_registered_wallets();
+            }
+#else
             handle_registered_wallets();
+#endif
             act = make_wallet_settings_activity();
             break;
 
         case BTN_SETTINGS_WALLET_ERASE_PIN:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (s3pro_require_pin_wallet()) {
+                handle_wallet_erase_pin();
+            }
+            act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+#else
             handle_wallet_erase_pin();
+#endif
             break;
 
         case BTN_SETTINGS_RESET:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            // Preserve the original boot-menu route and configured-device route only.
+            if (startup_menu || keychain_get() || keychain_has_pin()) {
+                offer_jade_reset();
+            }
+            act = startup_menu ? create_settings_menu(true)
+                               : make_s3pro_preferences_activity(keychain_get() || keychain_has_pin());
+#else
             offer_jade_reset();
+#endif
             break;
 
         case BTN_SETTINGS_XPUB_EXPORT:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (s3pro_require_wallet()) {
+                display_xpub_qr();
+            }
+            act = make_wallet_settings_activity();
+#else
             display_xpub_qr();
+#endif
             break;
 
         case BTN_SETTINGS_BIP85:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (s3pro_require_wallet()) {
+                handle_bip85_mnemonic();
+            }
+            act = make_wallet_settings_activity();
+#else
             handle_bip85_mnemonic();
+#endif
             break;
 
         case BTN_SETTINGS_QR_PINSERVER:
@@ -2729,7 +2921,18 @@ static void handle_settings(const bool startup_menu)
             // go back to the menu, as a) the 'auth_user' message probably needs to be handled asap, and b) the
             // setup process may have invalidated the menu screens/activities we are using in this loop.
             // ofc if the user declines starting the process, staying in the loop is fine/correct.
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!keychain_get()) {
+                done = offer_temporary_wallet_login();
+            } else {
+                await_message_2("Log out first.", "Then choose Temporary Signer.");
+            }
+            if (!done) {
+                act = s3pro_wallet_setup_menu(&network_type_item);
+            }
+#else
             done = offer_temporary_wallet_login();
+#endif
             break;
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
@@ -2738,25 +2941,45 @@ static void handle_settings(const bool startup_menu)
             break;
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-        case BTN_SETTINGS_SDCARD_INFO:
-            s3pro_sd_card_info();
+        case BTN_SETTINGS_SDCARD_TOOLS:
+            act = make_s3pro_sd_tools_activity();
+            break;
+
+        case BTN_SETTINGS_SDCARD_TOOLS_BACK:
             act = make_usbstorage_settings_activity(keychain_get());
             break;
 
+        case BTN_SETTINGS_SDCARD_INFO:
+            s3pro_sd_card_info();
+            act = make_s3pro_sd_tools_activity();
+            break;
+
         case BTN_SETTINGS_SDCARD_HELP:
-            await_message_4("Use a FAT32 card.", "Insert before power on.", "Unlock to sign or export.", "Power off to remove.");
+            await_message_4("Use FAT32, card root.", "Sparrow: Save PSBT or", "Coldcard Multisig TXT.", "Power off to remove.");
+            act = make_s3pro_sd_tools_activity();
+            break;
+
+        case BTN_SETTINGS_SDCARD_FORMAT:
+            s3pro_sd_format();
+            act = make_s3pro_sd_tools_activity();
+            break;
+
+        case BTN_SETTINGS_SDCARD_IMPORT_MULTISIG:
+            if (s3pro_require_wallet()) {
+                s3pro_sd_import_multisig();
+            }
             act = make_usbstorage_settings_activity(keychain_get());
             break;
 
         case BTN_SETTINGS_SDCARD_SIGN:
-            if (keychain_get()) {
+            if (s3pro_require_wallet()) {
                 s3pro_sd_sign_psbt();
             }
             act = make_usbstorage_settings_activity(keychain_get());
             break;
 
         case BTN_SETTINGS_SDCARD_EXPORT_XPUB:
-            if (keychain_get()) {
+            if (s3pro_require_wallet()) {
                 s3pro_sd_export_xpub();
             }
             act = make_usbstorage_settings_activity(keychain_get());
@@ -2789,16 +3012,34 @@ static void handle_settings(const bool startup_menu)
 #endif // S3 Pro uses microSD, not USB host
 #endif
         case BTN_SETTINGS_OTP_VIEW:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!s3pro_require_wallet()) {
+                act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+                break;
+            }
+#endif
             handle_view_otps();
             break;
 
 #ifdef CONFIG_HAS_CAMERA
         case BTN_SETTINGS_OTP_NEW_QR:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!s3pro_require_wallet()) {
+                act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+                break;
+            }
+#endif
             register_otp_qr();
             break;
 #endif
 
         case BTN_SETTINGS_OTP_NEW_KB:
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+            if (!s3pro_require_wallet()) {
+                act = make_s3pro_authentication_activity(s3pro_pin_wallet_unlocked());
+                break;
+            }
+#endif
             register_otp_kb_entry();
             break;
 
@@ -2842,6 +3083,8 @@ static void handle_settings(const bool startup_menu)
 #endif
     }
 }
+
+static void handle_settings(const bool startup_menu) { handle_settings_from(startup_menu, false); }
 
 void offer_startup_options(void)
 {
@@ -2979,6 +3222,14 @@ static void handle_btn(const int32_t btn)
         handle_settings(false);
         break;
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    case BTN_S3PRO_SECURITY_CENTER:
+        s3pro_show_security_center();
+        break;
+    case BTN_SETTINGS_USBSTORAGE:
+        handle_settings_from(false, true);
+        break;
+#endif
     case BTN_SCAN_QR:
         handle_scan_qr();
         break;
@@ -3008,6 +3259,19 @@ static void handle_btn(const int32_t btn)
     }
 #endif
 }
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+static bool handle_fluid_selection(bool touch)
+{
+    const int index = gui_s3pro_fluid_open(touch);
+    if (index < 0 || index >= NUM_HOME_SCREEN_MENU_ENTRIES) { return false; }
+    home_screen_menu_item = (uint8_t)index;
+    const home_menu_item_t* item = get_selected_home_screen_menu_item(NULL);
+    main_thread_action = MAIN_THREAD_ACTIVITY_UI_MENU;
+    handle_btn(item->btn_id);
+    return true;
+}
+#endif
 
 // Display the passed dashboard screen
 static void display_screen(jade_process_t* process, gui_activity_t* act)
@@ -3084,6 +3348,10 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
             acted = true;
         }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        // Home-only touch selection is polled after RPCs, never posted to the generic GUI event queue.
+        if (!acted && !show_connect_screen) { acted = handle_fluid_selection(true); }
+#endif
         // 2. Process any outstanding GUI event if we didn't process a message (again, don't block)
         const char* ev_base;
         int32_t ev_id;
@@ -3096,6 +3364,13 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
                     handle_btn(ev_id);
                     acted = true;
                 } else if (ev_base == GUI_EVENT) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                    if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
+                        gui_s3pro_fluid_move(ev_id == GUI_WHEEL_LEFT_EVENT ? -1 : 1);
+                    } else if (ev_id == gui_get_click_event()) {
+                        acted = handle_fluid_selection(false);
+                    }
+#else
                     // Low-level gui event from the generic home screen
                     const size_t nbtns = sizeof(home_menu_items[0]) / sizeof(home_menu_items[0][0]);
                     const home_menu_item_t* menu_item = NULL;
@@ -3120,6 +3395,7 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
                         handle_btn(menu_item->btn_id);
                         acted = true;
                     }
+#endif
                 }
             }
         }
@@ -3196,10 +3472,12 @@ void dashboard_process(void* process_ptr)
     gui_view_node_t* label = NULL;
     gui_activity_t* const act_home = make_home_screen_activity(device_name, running_app_info.version,
         &home_screen_selected_entry, &home_screen_next_entry, &status_light, &status_text, &label);
+#if !(defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT))
     JADE_ASSERT(home_screen_selected_entry.symbol);
     JADE_ASSERT(home_screen_selected_entry.text);
     JADE_ASSERT(home_screen_next_entry.symbol);
     JADE_ASSERT(home_screen_next_entry.text);
+#endif
     JADE_ASSERT(status_light);
     JADE_ASSERT(status_text);
     JADE_ASSERT(label);
