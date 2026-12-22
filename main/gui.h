@@ -510,6 +510,10 @@ void gui_prev(void);
 #ifdef CONFIG_DISPLAY_TOUCH_DIRECT
 void gui_touch_update(uint16_t x, uint16_t y, bool is_pressed);
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+void gui_s3pro_fluid_register(gui_activity_t* act, gui_view_node_t* area);
+void gui_s3pro_fluid_set_labels(const char* const labels[5]);
+void gui_s3pro_fluid_move(int dir);
+int gui_s3pro_fluid_open(bool touch);
 void gui_touch_cancel(void);
 bool gui_touch_home(void);
 void gui_s3pro_request_home(void);
