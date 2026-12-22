@@ -22,6 +22,7 @@ extern const uint8_t telecend[] asm("_binary_telec_bin_gz_end");
 #endif
 #endif
 
+#if !defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) || !defined(CONFIG_DISPLAY_TOUCH_DIRECT)
 static gui_view_node_t* make_home_screen_panel_item(const color_t color, home_menu_entry_t* entry)
 {
     JADE_ASSERT(entry);
@@ -49,6 +50,8 @@ static gui_view_node_t* make_home_screen_panel_item(const color_t color, home_me
 
     return item;
 }
+
+#endif
 
 static const char* get_home_screen_title(const char* device_name)
 {
@@ -90,6 +93,12 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
     gui_make_vsplit(&vsplit, GUI_SPLIT_RELATIVE, 2, 75, 25);
     gui_set_parent(vsplit, act->root_node);
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // Dedicated, non-selectable animated area. Original status bar and footer remain.
+    gui_make_fill(&node, TFT_BLACK, FILL_PLAIN, vsplit);
+    gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 5, 0, 2, 0);
+    gui_s3pro_fluid_register(act, node);
+#else
     // Main area, scrolling horizontal menu, in two sections - this/next
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 65, 35);
     const size_t toppad = (CONFIG_DISPLAY_HEIGHT > 200) ? (CONFIG_DISPLAY_HEIGHT - 180) / 2 : 8;
@@ -110,6 +119,8 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
     node = make_home_screen_panel_item(GUI_BLOCKSTREAM_UNHIGHTLIGHTED_DEFAULT, next_entry);
     gui_set_borders(node, TFT_BLACK, 6, GUI_BORDER_LEFT);
     gui_set_parent(node, hsplit);
+
+#endif
 
     // Footer, three labels - status light + status, fw-version/wallet-id label
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 9, 44, 47);
@@ -300,6 +311,23 @@ gui_activity_t* make_startup_options_activity(void)
     return make_menu_activity("Boot Menu", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+gui_activity_t* make_s3pro_options_activity(void)
+{
+    btn_data_t hdrbtns[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_EXIT },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
+    };
+    btn_data_t menubtns[] = {
+        { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE },
+        { .txt = "microSD Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
+        { .txt = "Wallet", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET },
+        { .txt = "Authentication", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_AUTHENTICATION },
+    };
+    return make_menu_activity("Options", hdrbtns, 2, menubtns, 4);
+}
+#endif
+
 gui_activity_t* make_uninitialised_settings_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_EXIT },
@@ -363,9 +391,13 @@ gui_activity_t* make_wallet_settings_activity(void)
 
     btn_data_t menubtns[] = { { .txt = "Export Xpub", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_XPUB_EXPORT },
         { .txt = "Registered Wallets", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_REGISTERED_WALLETS },
-        { .txt = "BIP85", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP85 } };
+        { .txt = "BIP85", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP85 },
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+        { .txt = "Wallet Setup", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_WALLET_SETUP },
+#endif
+    };
 
-    return make_menu_activity("Wallet", hdrbtns, 2, menubtns, 3);
+    return make_menu_activity("Wallet", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
@@ -376,12 +408,14 @@ gui_activity_t* make_usbstorage_settings_activity(const bool unlocked)
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
     btn_data_t menubtns[] = {
-        { .txt = "Card Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_INFO },
-        { .txt = "How to Use", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_HELP },
+        { .txt = "Card Tools", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_TOOLS },
         { .txt = "Sign PSBT", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_SIGN },
         { .txt = "Export Xpub", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_EXPORT_XPUB },
+        { .txt = "Import Multisig", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_IMPORT_MULTISIG },
     };
-    return make_menu_activity("microSD", hdrbtns, 2, menubtns, unlocked ? 4 : 2);
+    // Keep every feature discoverable. Wallet-bound actions are gated in the dispatcher.
+    (void)unlocked;
+    return make_menu_activity("microSD Center", hdrbtns, 2, menubtns, 4);
 #else
     btn_data_t menubtns[] = {
         { .txt = "Firmware Upgrade", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_FW },
@@ -396,16 +430,76 @@ gui_activity_t* make_usbstorage_settings_activity(const bool unlocked)
 #endif
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-// Read-only device information and existing preferences are useful before
-// loading a seed. Do not expose an extra destructive Factory Reset route.
-gui_activity_t* make_s3pro_uninitialised_device_settings_activity(void)
+gui_activity_t* make_s3pro_sd_tools_activity(void)
+{
+    btn_data_t hdrbtns[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_SDCARD_TOOLS_BACK },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
+    };
+    btn_data_t menubtns[] = {
+        { .txt = "Card Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_INFO },
+        { .txt = "How to Use", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_HELP },
+        { .txt = "Format microSD", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_SDCARD_FORMAT },
+    };
+    return make_menu_activity("Card Tools", hdrbtns, 2, menubtns, 3);
+}
+
+gui_activity_t* make_s3pro_device_settings_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_DEVICE_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-    btn_data_t menubtns[] = { { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS },
-        { .txt = "Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_INFO } };
+    btn_data_t menubtns[] = {
+        { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS },
+        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_SECURITY_CENTER },
+        { .txt = "Diagnostics", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_DIAGNOSTICS },
+        { .txt = "System Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_INFO },
+    };
+    return make_menu_activity("Device", hdrbtns, 2, menubtns, 4);
+}
 
-    return make_menu_activity("Device", hdrbtns, 2, menubtns, 2);
+gui_activity_t* make_s3pro_preferences_activity(const bool reset_available)
+{
+    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_PREFS_EXIT },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
+    btn_data_t menubtns[] = {
+        { .txt = "Display", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY },
+        { .txt = "Idle Timeout", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_IDLE_TIMEOUT },
+        { .txt = "Bluetooth", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BLE },
+        { .txt = "Factory Reset", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_RESET },
+    };
+    // Preserve the old factory reset visibility for configured devices.
+    return make_menu_activity("Settings", hdrbtns, 2, menubtns, reset_available ? 4 : 3);
+}
+
+gui_activity_t* make_s3pro_wallet_setup_activity(gui_view_node_t** network_type_item)
+{
+    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_S3PRO_WALLET_SETUP_BACK },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
+    btn_data_t menubtns[] = {
+        { .txt = "Temporary Signer", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_TEMPORARY_WALLET_LOGIN },
+        { .txt = "BIP39 Passphrase", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP39_PASSPHRASE },
+        { .txt = "Network", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_NETWORK_TYPE },
+    };
+    if (network_type_item) {
+        gui_make_text(network_type_item, "Network:", TFT_WHITE);
+        gui_set_align(*network_type_item, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        menubtns[2].txt = NULL;
+        menubtns[2].content = *network_type_item;
+    }
+    return make_menu_activity("Wallet Setup", hdrbtns, 2, menubtns, 3);
+}
+
+gui_activity_t* make_s3pro_authentication_activity(const bool pin_unlocked)
+{
+    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_AUTHENTICATION_EXIT },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
+    btn_data_t menubtns[] = {
+        { .txt = pin_unlocked ? "Change PIN (QR)" : "Change PIN", .font = GUI_DEFAULT_FONT,
+            .ev_id = pin_unlocked ? BTN_SETTINGS_CHANGE_PIN_QR : BTN_SETTINGS_CHANGE_PIN },
+        { .txt = "Duress PIN", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET_ERASE_PIN },
+        { .txt = "OTP", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_OTP },
+    };
+    return make_menu_activity("Authentication", hdrbtns, 2, menubtns, 3);
 }
 #endif
 
@@ -709,11 +803,6 @@ gui_activity_t* make_info_activity(const char* fw_version)
 
     btn_data_t menubtns[] = { { .content = splitfw, .ev_id = BTN_SETTINGS_INFO_FWVERSION },
         { .txt = "Device Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO }
-#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-        ,
-        { .txt = "Security Center", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_SECURITY_CENTER },
-        { .txt = "Diagnostics", .font = GUI_DEFAULT_FONT, .ev_id = BTN_S3PRO_DIAGNOSTICS }
-#endif
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         // Legal screens only apply to official Jade hw
         ,
@@ -721,7 +810,12 @@ gui_activity_t* make_info_activity(const char* fw_version)
 #endif
     };
 
-    gui_activity_t* const act = make_menu_activity("Info", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+    const char* title = "System Info";
+#else
+    const char* title = "Info";
+#endif
+    gui_activity_t* const act = make_menu_activity(title, hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 
     // NOTE: can only set scrolling *after* gui tree created
     gui_set_text_scroll_selected(fwver, true, TFT_BLACK, gui_get_highlight_color());
