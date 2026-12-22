@@ -18,6 +18,8 @@ void s3pro_sd_prepare(void);
 void s3pro_sd_sign_psbt(void);
 void s3pro_sd_export_xpub(void);
 void s3pro_sd_card_info(void);
+void s3pro_sd_format(void);
+void s3pro_sd_import_multisig(void);
 void s3pro_sd_export_multisig(const char* wallet_name);
 #endif
 
