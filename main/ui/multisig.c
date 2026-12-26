@@ -10,8 +10,20 @@
 
 bool show_signer_activity(const signer_t* signer, size_t signer_number, size_t num_signers, bool is_this_signer);
 
+// Display the actual stored script variant, never infer it from the derivation.
+static const char* multisig_script_label(const script_variant_t variant)
+{
+    switch (variant) {
+    case MULTI_P2WSH: return "P2WSH";
+    case MULTI_P2SH: return "P2SH";
+    case MULTI_P2WSH_P2SH: return "P2SH-P2WSH";
+    default: return "Unknown";
+    }
+}
+
 static gui_activity_t* make_view_multisig_activities(const char* multisig_name, const bool initial_confirmation,
     const bool is_valid, const bool is_sorted, const size_t threshold, const size_t num_signers,
+    const script_variant_t variant,
     const char* master_blinding_key_hex, gui_activity_t** actname, gui_activity_t** acttype, gui_activity_t** actsorted,
     gui_activity_t** actblindingkey)
 {
@@ -66,18 +78,22 @@ static gui_activity_t* make_view_multisig_activities(const char* multisig_name, 
     gui_make_hsplit(&splittype, GUI_SPLIT_RELATIVE, 2, 35, 65);
 
     gui_view_node_t* type;
-    gui_make_text(&type, "Type: ", TFT_WHITE);
+    gui_make_text(&type, "Policy: ", TFT_WHITE);
     gui_set_align(type, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
     gui_set_parent(type, splittype);
 
-    int ret = snprintf(display_str, sizeof(display_str), "%uof%u", threshold, num_signers);
+    int ret = snprintf(display_str, sizeof(display_str), "%uof%u %s", threshold, num_signers, multisig_script_label(variant));
     JADE_ASSERT(ret > 0 && ret < sizeof(display_str));
 
     gui_make_text(&type, display_str, TFT_WHITE);
     gui_set_align(type, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
     gui_set_parent(type, splittype);
 
-    *acttype = make_show_single_value_activity("Type", display_str, show_help_btn);
+    char policy_details[128];
+    ret = snprintf(policy_details, sizeof(policy_details), "%u of %u signatures\nScript: %s\nKeys: %s",
+        threshold, num_signers, multisig_script_label(variant), is_sorted ? "sorted" : "ordered");
+    JADE_ASSERT(ret > 0 && ret < sizeof(policy_details));
+    *acttype = make_show_single_value_activity("Wallet Policy", policy_details, show_help_btn);
 
     // Third row, sorted flag
     gui_view_node_t* splitsorted;
@@ -117,7 +133,7 @@ static gui_activity_t* make_view_multisig_activities(const char* multisig_name, 
         { .content = splittype, .ev_id = BTN_MULTISIG_TYPE }, { .content = splitsorted, .ev_id = BTN_MULTISIG_SORTED },
         { .content = splitblindingkey, .ev_id = BTN_MULTISIG_BLINDINGKEY } };
 
-    const char* title = initial_confirmation ? "Register Multisig" : "Registered Wallet";
+    const char* title = initial_confirmation ? "Register Multisig" : "Multisig Center";
     gui_activity_t* const act = make_menu_activity(title, hdrbtns, 2, menubtns, 4);
 
     // Set the initially selected item to the 'Next' button
@@ -125,7 +141,7 @@ static gui_activity_t* make_view_multisig_activities(const char* multisig_name, 
 
     // NOTE: can only set scrolling *after* gui tree created
     gui_set_text_scroll_selected(name, true, TFT_BLACK, gui_get_highlight_color());
-    // gui_set_text_scroll_selected(type, true, TFT_BLACK, gui_get_highlight_color());
+    gui_set_text_scroll_selected(type, true, TFT_BLACK, gui_get_highlight_color());
     // gui_set_text_scroll_selected(sorted, true, TFT_BLACK, gui_get_highlight_color());
     gui_set_text_scroll_selected(blindingkey, true, TFT_BLACK, gui_get_highlight_color());
 
@@ -135,7 +151,8 @@ static gui_activity_t* make_view_multisig_activities(const char* multisig_name, 
 // multisig details screen for viewing or confirmation
 // returns true if we are to store/retain this record, false if we are to discard/delete the record
 static bool show_view_multisig_activity(const char* multisig_name, const bool initial_confirmation, const bool is_valid,
-    const bool is_sorted, const size_t threshold, const size_t num_signers, const char* master_blinding_key_hex)
+    const bool is_sorted, const size_t threshold, const size_t num_signers, const script_variant_t variant,
+    const char* master_blinding_key_hex)
 {
     JADE_ASSERT(multisig_name);
 
@@ -159,7 +176,7 @@ static bool show_view_multisig_activity(const char* multisig_name, const bool in
     gui_activity_t* act_blindingkey = NULL;
     gui_activity_t* act_summary
         = make_view_multisig_activities(multisig_name, initial_confirmation, is_valid, is_sorted, threshold,
-            num_signers, make_empty_none(blindingkeystr), &act_name, &act_type, &act_sorted, &act_blindingkey);
+            num_signers, variant, make_empty_none(blindingkeystr), &act_name, &act_type, &act_sorted, &act_blindingkey);
     gui_activity_t* act = act_summary;
 
     while (true) {
@@ -321,7 +338,7 @@ static bool show_final_multisig_summary_activity(const char* multisig_name, cons
 }
 
 bool show_multisig_activity(const char* multisig_name, const bool is_sorted, const uint32_t threshold,
-    const size_t num_signers, const signer_t* signer_details, const size_t num_signer_details,
+    const size_t num_signers, const script_variant_t variant, const signer_t* signer_details, const size_t num_signer_details,
     const char* master_blinding_key_hex, const uint8_t* wallet_fingerprint, const size_t wallet_fingerprint_len,
     const bool initial_confirmation, const bool overwriting, const bool is_valid)
 {
@@ -345,7 +362,7 @@ bool show_multisig_activity(const char* multisig_name, const bool is_sorted, con
         JADE_ASSERT(screen <= num_signer_details + 1);
         if (screen == 0) {
             confirmed = show_view_multisig_activity(multisig_name, initial_confirmation, is_valid, is_sorted, threshold,
-                num_signers, master_blinding_key_hex);
+                num_signers, variant, master_blinding_key_hex);
             if (confirmed && is_valid) {
                 // Show more details
                 ++screen;
