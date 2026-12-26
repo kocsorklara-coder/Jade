@@ -66,10 +66,22 @@ static gui_activity_t* make_ota_versions_activities(const char* current_version,
     *acthash = make_show_single_value_activity(hashtitle, hashstr, show_help_btn);
 
     // Create buttons/menu
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+    gui_view_node_t* accept_content;
+    gui_make_hsplit(&accept_content, GUI_SPLIT_RELATIVE, 2, 15, 85);
+    gui_view_node_t* accept_icon;
+    gui_make_text_font(&accept_icon, "S", TFT_WHITE, VARIOUS_SYMBOLS_FONT);
+    gui_set_align(accept_icon, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(accept_icon, accept_content);
+    gui_view_node_t* accept_label;
+    gui_make_text_font(&accept_label, "PRESS BUTTON", TFT_WHITE, GUI_DEFAULT_FONT);
+    gui_set_align(accept_label, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(accept_label, accept_content);
+#endif
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_OTA_REJECT },
         {
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            .txt = "Button", .font = GUI_DEFAULT_FONT,
+            .content = accept_content,
 #else
             .txt = "S", .font = VARIOUS_SYMBOLS_FONT,
 #endif
@@ -80,6 +92,11 @@ static gui_activity_t* make_ota_versions_activities(const char* current_version,
         { .content = splithash, .ev_id = BTN_OTA_VIEW_FW_HASH } };
 
     gui_activity_t* const act = make_menu_activity("Firmware Upgrade", hdrbtns, 2, menubtns, 3);
+
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+    gui_set_colors(hdrbtns[1].btn, TFT_BLACK, GUI_BLOCKSTREAM_JADE_GREEN);
+    gui_set_borders(hdrbtns[1].btn, TFT_BLACK, 0, 0);
+#endif
 
     // NOTE: can only set scrolling *after* gui tree created
     gui_set_text_scroll_selected(vercurrent, true, TFT_BLACK, gui_get_highlight_color());
