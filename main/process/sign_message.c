@@ -55,7 +55,7 @@ static char* get_sign_msg_display_text(const char* msg, const size_t msg_len)
 
 // Ask the user to confirm signing the message
 static int confirm_sign_message(const char* msg, const size_t msg_len, const char* pathstr, uint8_t* hash_out,
-    const size_t hash_len, bool* skipped_confirm, const char** errmsg)
+    const size_t hash_len, const bool allow_gdk_login, bool* skipped_confirm, const char** errmsg)
 {
     JADE_ASSERT(msg && pathstr);
     JADE_ASSERT(hash_out && hash_len == SHA256_LEN);
@@ -74,11 +74,7 @@ static int confirm_sign_message(const char* msg, const size_t msg_len, const cha
         return CBOR_RPC_INTERNAL_ERROR;
     }
 
-    if (is_gdk_login_challenge(msg, msg_len, pathstr)
-#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-        && false // Professional: require explicit approval even for login challenges
-#endif
-    ) {
+    if (allow_gdk_login && is_gdk_login_challenge(msg, msg_len, pathstr)) {
         // gdk login challenge: sign without prompting the user to confirm.
         *skipped_confirm = true;
         JADE_LOGI("Auto-signing GDK login challenge message");
@@ -179,7 +175,7 @@ int sign_message_file(const char* str, const size_t str_len, uint8_t* sig_output
     // Ask the user to confirm signing the message
     bool skipped_confirm = false;
     const int ret
-        = confirm_sign_message(ptr, msg_len, pathstr, message_hash, sizeof(message_hash), &skipped_confirm, errmsg);
+        = confirm_sign_message(ptr, msg_len, pathstr, message_hash, sizeof(message_hash), false, &skipped_confirm, errmsg);
     JADE_ASSERT(!skipped_confirm);
     if (ret != 0) {
         JADE_LOGW("%s", *errmsg);
@@ -287,7 +283,7 @@ void sign_message_process(void* process_ptr)
     const char* errmsg = NULL;
     bool skipped_confirm = false;
     const int ret = confirm_sign_message(
-        message, msg_len, pathstr, message_hash, sizeof(message_hash), &skipped_confirm, &errmsg);
+        message, msg_len, pathstr, message_hash, sizeof(message_hash), true, &skipped_confirm, &errmsg);
     if (ret != 0) {
         JADE_LOGW("%s", errmsg);
         jade_process_reject_message(process, ret, errmsg);
