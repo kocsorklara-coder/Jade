@@ -2242,6 +2242,151 @@ static bool twatch_info_page(const char* title, const char* lines[], size_t coun
     return false;
 }
 
+// Local, read-only info rows. The caller supplies the same sampled values as
+// the original diagnostic pages; no hardware status is inferred by this UI.
+static uint32_t twatch_security_info_pixels[] = {
+    0x00000000, 0xff80007e, 0x0781e001, 0x380e0070, 0x3c181c00, 0x303c0c18,
+    0x06303c0c, 0x3c066000, 0x603c0660, 0x06603c06, 0x3c06603c, 0x303c0c60,
+    0x18303c0c, 0x0038183c, 0x0e00701c, 0x800781e0, 0x7e0001ff, 0x00000000
+};
+static const Icon twatch_security_info_icon = { .width = 24, .height = 24, .data = twatch_security_info_pixels };
+static uint32_t twatch_security_dot_pixels[] = { 0x9fe3f000, 0xe7f9fe7f, 0x00fc7f9f, 0x00000000 };
+static const Icon twatch_security_dot_icon = { .width = 10, .height = 10, .data = twatch_security_dot_pixels };
+
+static bool twatch_security_guide_page(const char* title, const char* lines[], const char* help[][3],
+    size_t count, bool live)
+{
+    JADE_ASSERT(count > 0 && count <= 4);
+    size_t offset = 0;
+    for (;;) {
+        gui_activity_t* page = gui_make_activity();
+        gui_view_node_t *layout, *heading, *status, *rows, *node;
+        gui_make_vsplit(&layout, GUI_SPLIT_RELATIVE, 4, 18, 12, 50, 20);
+        gui_set_parent(layout, page->root_node);
+        gui_make_hsplit(&heading, GUI_SPLIT_RELATIVE, 2, 18, 82);
+        gui_set_parent(heading, layout);
+        btn_data_t back = { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK };
+        add_button(heading, &back);
+        gui_make_text_font(&node, title, TFT_WHITE, GUI_TITLE_FONT);
+        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, heading);
+
+        gui_make_hsplit(&status, GUI_SPLIT_RELATIVE, 3, 23, 8, 69);
+        gui_set_parent(status, layout);
+        gui_make_vsplit(&node, GUI_SPLIT_RELATIVE, 1, 100);
+        gui_set_parent(node, status);
+        if (live) {
+            gui_make_icon(&node, &twatch_security_dot_icon, GUI_BLOCKSTREAM_JADE_GREEN, NULL);
+            gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        } else {
+            gui_make_vsplit(&node, GUI_SPLIT_RELATIVE, 1, 100);
+        }
+        gui_set_parent(node, status);
+        gui_make_text_font(&node, live ? "Live Status" : "Policy / Build",
+            live ? GUI_BLOCKSTREAM_JADE_GREEN : TFT_WHITE, UBUNTU16_FONT);
+        gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, status);
+
+        rows = make_even_split(UI_COLUMN, 3);
+        gui_set_parent(rows, layout);
+        for (size_t slot = 0; slot < 3; ++slot) {
+            const size_t i = offset + slot;
+            if (i >= count) {
+                gui_make_vsplit(&node, GUI_SPLIT_RELATIVE, 1, 100);
+                gui_set_parent(node, rows);
+                continue;
+            }
+            gui_view_node_t *button, *row;
+            gui_make_button(&button, TFT_BLACK, GUI_BLOCKSTREAM_JADE_GREEN,
+                BTN_TWATCH_SECURITY_INFO_0 + slot, NULL);
+            gui_set_parent(button, rows);
+            gui_set_borders(button, GUI_BLOCKSTREAM_BUTTONBORDER_GREY, 1, GUI_BORDER_BOTTOM);
+            gui_make_hsplit(&row, GUI_SPLIT_RELATIVE, 2, 86, 14);
+            gui_set_parent(row, button);
+            const char* sep = strstr(lines[i], ": ");
+            if (sep) {
+                char label[48];
+                const size_t label_len = sep - lines[i];
+                JADE_ASSERT(label_len < sizeof(label));
+                memcpy(label, lines[i], label_len);
+                label[label_len] = '\0';
+                gui_view_node_t* text_rows = make_even_split(UI_COLUMN, 2);
+                gui_set_padding(text_rows, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 4);
+                gui_set_parent(text_rows, row);
+                gui_make_text_font(&node, label, TFT_WHITE, UBUNTU16_FONT);
+                gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+                gui_set_parent(node, text_rows);
+                gui_twatch_scroll_labels(node);
+                // Only explicitly positive hardware states use green.
+                // Build flags, clear fuses and unknown values never do.
+                const bool active = live && (strcmp(lines[i], "Secure Boot v2: ON") == 0
+                    || strcmp(lines[i], "Flash enc: Release") == 0
+                    || strcmp(lines[i], "Pad JTAG: Hard disabled") == 0
+                    || strcmp(lines[i], "USB JTAG: Disabled") == 0
+                    || strcmp(lines[i], "ROM: Disabled") == 0);
+                gui_make_text_font(&node, sep + 2, active ? GUI_BLOCKSTREAM_JADE_GREEN : TFT_WHITE, UBUNTU16_FONT);
+                gui_set_colors(node, active ? GUI_BLOCKSTREAM_JADE_GREEN : TFT_WHITE, TFT_WHITE);
+                gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+                gui_set_parent(node, text_rows);
+                gui_twatch_scroll_labels(node);
+            } else {
+                gui_make_text_font(&node, lines[i], TFT_WHITE, UBUNTU16_FONT);
+                gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+                gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 4);
+                gui_set_parent(node, row);
+                gui_twatch_scroll_labels(node);
+            }
+            gui_make_icon(&node, &twatch_security_info_icon, TFT_WHITE, NULL);
+            gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+            gui_set_parent(node, row);
+        }
+
+        gui_view_node_t* fill;
+        gui_make_fill(&fill, GUI_BLOCKSTREAM_JADE_GREEN, FILL_PLAIN, NULL);
+        gui_make_text_font(&node, "Next", TFT_WHITE, GUI_DEFAULT_FONT);
+        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, fill);
+        btn_data_t next = { .content = fill, .ev_id = BTN_YES, .borders = GUI_BORDER_ALL };
+        add_button(layout, &next);
+        gui_set_colors(next.btn, GUI_BLOCKSTREAM_JADE_GREEN, GUI_BLOCKSTREAM_JADE_GREEN);
+        gui_set_borders(next.btn, GUI_BLOCKSTREAM_JADE_GREEN, 2, GUI_BORDER_ALL);
+        gui_set_borders_selected_color(next.btn, TFT_WHITE);
+        gui_twatch_home_enable(page);
+        gui_set_current_activity_ex(page, true);
+        int32_t event;
+        bool redraw = false;
+        while (gui_activity_wait_event(page, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)) {
+            if (event == BTN_BACK || gui_twatch_home_pending()) {
+                return false;
+            }
+            if (event == BTN_YES) {
+                if (offset + 3 >= count) {
+                    return true;
+                }
+                offset += 3;
+                redraw = true;
+                break;
+            }
+            if (event >= BTN_TWATCH_SECURITY_INFO_0 && event <= BTN_TWATCH_SECURITY_INFO_2) {
+                const size_t i = offset + event - BTN_TWATCH_SECURITY_INFO_0;
+                if (i >= count) {
+                    continue;
+                }
+                const char* details[] = { lines[i], help[i][0], help[i][1], help[i][2] };
+                twatch_info_page("Security Info", details, 4, false);
+                if (gui_twatch_home_pending()) {
+                    return false;
+                }
+                redraw = true;
+                break;
+            }
+        }
+        if (!redraw) {
+            return false;
+        }
+    }
+}
+
 static void twatch_show_security_center(void)
 {
 #if defined(CONFIG_EFUSE_VIRTUAL) || defined(CONFIG_EFUSE_VIRTUAL_KEEP_IN_FLASH)
@@ -2262,7 +2407,12 @@ static void twatch_show_security_center(void)
             : fe == ESP_FLASH_ENC_MODE_DISABLED ? "Flash enc: OFF" : "Flash enc: Unknown",
         "Hardware status"
     };
-    if (!twatch_info_page("Security Center", boot_lines, 3, true)) {
+    const char* boot_lines_help[][3] = {
+        { "Checks boot signatures", "Blocks unsigned firmware", "See current hardware state" },
+        { "Encrypts flash at rest", "Release restricts writes", "Not a full device audit" },
+        { "Read from chip at entry", "Not a simulated scan", "Not a certification" },
+    };
+    if (!twatch_security_guide_page("Security Center", boot_lines, boot_lines_help, 3, true)) {
         return;
     }
     const char* jtag_lines[] = {
@@ -2270,7 +2420,12 @@ static void twatch_show_security_center(void)
         usb ? "USB JTAG: Disabled" : "USB JTAG: Fuse clear",
         "Clear does not prove access"
     };
-    if (!twatch_info_page("Debug Ports", jtag_lines, 3, true)) {
+    const char* jtag_lines_help[][3] = {
+        { "External chip debug port", "A set fuse disables it", "Clear is not proof of access" },
+        { "USB debug interface", "Fuses can disable it", "Clear is not proof of access" },
+        { "Other controls may apply", "A clear fuse alone", "Does not prove debug access" },
+    };
+    if (!twatch_security_guide_page("Debug Ports", jtag_lines, jtag_lines_help, 3, true)) {
         return;
     }
     const bool rom = esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE);
@@ -2284,7 +2439,13 @@ static void twatch_show_security_center(void)
         otg_dl ? "USB OTG ROM: Fuse set" : "USB OTG ROM: Fuse clear",
         "Global ROM lock overrides"
     };
-    if (!twatch_info_page("ROM Download", rom_lines, 4, true)) {
+    const char* rom_lines_help[][3] = {
+        { "Built-in recovery loader", "Secure mode restricts it", "Disabled blocks ROM mode" },
+        { "USB serial download", "Fuse state is shown", "Global ROM lock overrides" },
+        { "USB OTG download path", "Fuse state is shown", "Global ROM lock overrides" },
+        { "Global ROM lock applies", "Across loader interfaces", "Fuse clear is not proof" },
+    };
+    if (!twatch_security_guide_page("ROM Download", rom_lines, rom_lines_help, 4, true)) {
         return;
     }
     char fuse_version[40], app_version[40];
@@ -2303,7 +2464,13 @@ static void twatch_show_security_center(void)
 #endif
         fuse_version, app_version, "Build flag + fuse readout"
     };
-    if (!twatch_info_page("Anti-Rollback", versions, 4, true)) {
+    const char* versions_help[][3] = {
+        { "Build flag only", "Can reject older versions", "See secure version values" },
+        { "Hardware secure version", "Minimum version counter", "Read from eFuses" },
+        { "Running app secure version", "Compare with eFuse value", "Not the release version" },
+        { "Build flag and fuse data", "Shown separately", "Not a certification" },
+    };
+    if (!twatch_security_guide_page("Anti-Rollback", versions, versions_help, 4, false)) {
         return;
     }
 #endif
@@ -2318,7 +2485,18 @@ static void twatch_show_security_center(void)
 #endif
         "No security certification"
     };
-    if (!twatch_info_page("Approval Policy", policy, sizeof(policy) / sizeof(policy[0]), true)) {
+    const char* policy_help[][3] = {
+#ifdef CONFIG_DISPLAY_TOUCH_DIRECT
+        { "Critical actions use", "The configured approval", "Policy shown above" },
+        { "Touch holds require time", "Crown is for navigation", "No approval bypass" },
+        { "Moved or released touch", "Cancels a critical hold", "In direct-touch builds" },
+#else
+        { "Direct touch is absent", "Use configured controls", "No touch hold policy" },
+        { "Use normal navigation", "Follow device prompts", "No change to approval" },
+#endif
+        { "Policy is not proof", "Of overall device security", "No certification" },
+    };
+    if (!twatch_security_guide_page("Approval Policy", policy, policy_help, sizeof(policy) / sizeof(policy[0]), false)) {
         return;
     }
     const char* build_lines[] = {
@@ -2343,7 +2521,13 @@ static void twatch_show_security_center(void)
         "NVS enc: Not configured",
 #endif
     };
-    if (!twatch_info_page("Build Security", build_lines, 4, true)) {
+    const char* build_lines_help[][3] = {
+        { "Bluetooth build support", "Not a live radio state", "See status icon for radio" },
+        { "USB serial build support", "Not a live connection", "No cable state shown" },
+        { "Debug build configuration", "Not a hardware fuse", "See Debug Ports for fuses" },
+        { "NVS encryption build flag", "Not a runtime key audit", "Protects configured storage" },
+    };
+    if (!twatch_security_guide_page("Build Security", build_lines, build_lines_help, 4, false)) {
         return;
     }
     const char* version_lines[] = { "Running firmware version:", running_app_info.version };
