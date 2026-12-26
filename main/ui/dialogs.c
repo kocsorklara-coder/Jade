@@ -175,7 +175,15 @@ void populate_title_bar(
     } else {
         // Split the bar into three sections, [lbtn | title | rbtn]
         gui_view_node_t* hsplit;
-        gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 15, 70, 15);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
+        // The OTA physical-confirm label needs more width than a symbol-only button.
+        if (btns[1].ev_id == BTN_OTA_ACCEPT) {
+            gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 15, 43, 42);
+        } else
+#endif
+        {
+            gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 15, 70, 15);
+        }
         gui_set_parent(hsplit, bar);
 
         // If not otherwise specified, put a border around the buttons

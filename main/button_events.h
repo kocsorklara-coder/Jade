@@ -309,6 +309,10 @@ typedef enum {
     BTN_S3PRO_EXPORT_MULTISIG_SD,
     BTN_S3PRO_WALLET_SETUP,
     BTN_S3PRO_WALLET_SETUP_BACK,
+    BTN_S3PRO_SECURITY_INFO_0,
+    BTN_S3PRO_SECURITY_INFO_1,
+    BTN_S3PRO_SECURITY_INFO_2,
+    BTN_S3PRO_SECURITY_INFO_3,
 #endif
 
     // NOTE: Always leave these ones last as keyboard buttons use

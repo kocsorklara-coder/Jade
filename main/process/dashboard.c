@@ -2185,6 +2185,129 @@ static bool s3pro_info_page(const char* title, const char* lines[], size_t count
     return false;
 }
 
+#if !defined(CONFIG_EFUSE_VIRTUAL)
+static uint32_t s3pro_security_info_pixels[] = { 0x00000000, 0xff80007e, 0x0781e001, 0x380e0070, 0x3c181c00, 0x303c0c18, 0x06303c0c, 0x3c066000, 0x603c0660, 0x06603c06, 0x3c06603c, 0x303c0c60, 0x18303c0c, 0x0038183c, 0x0e00701c, 0x800781e0, 0x7e0001ff, 0x00000000 };
+static const Icon s3pro_security_info_icon = { .width = 24, .height = 24, .data = s3pro_security_info_pixels };
+static uint32_t s3pro_security_dot_pixels[] = { 0x9fe3f000, 0xe7f9fe7f, 0x00fc7f9f, 0x00000000 };
+static const Icon s3pro_security_dot_icon = { .width = 10, .height = 10, .data = s3pro_security_dot_pixels };
+
+// Read-only guide. Rebuild the same page after closing a detail view.
+static bool s3pro_security_guide_page(const char* title, const char* lines[], const char* explanations[][3],
+    size_t count, bool live, const char* labels[], const char* states[])
+{
+    JADE_ASSERT(count == 4);
+    size_t offset = 0;
+    for (;;) {
+        gui_activity_t* const page = gui_make_activity();
+        gui_view_node_t *layout, *header, *rows, *node;
+        gui_make_vsplit(&layout, GUI_SPLIT_RELATIVE, 3, 18, 60, 22);
+        gui_set_parent(layout, page->root_node);
+        gui_make_hsplit(&header, GUI_SPLIT_RELATIVE, 3, 10, 55, 35);
+        gui_set_parent(header, layout);
+        btn_data_t back = { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK };
+        add_button(header, &back);
+        gui_make_text_font(&node, title, TFT_WHITE, GUI_TITLE_FONT);
+        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, header);
+        gui_view_node_t* status;
+        gui_make_hsplit(&status, GUI_SPLIT_RELATIVE, 2, 15, 85);
+        gui_set_parent(status, header);
+        if (live) {
+            gui_make_icon(&node, &s3pro_security_dot_icon, GUI_BLOCKSTREAM_JADE_GREEN, NULL);
+            gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        } else {
+            gui_make_vsplit(&node, GUI_SPLIT_RELATIVE, 1, 100);
+        }
+        gui_set_parent(node, status);
+        gui_make_text_font(&node, live ? "Live Status" : "Policy / Build", live ? GUI_BLOCKSTREAM_JADE_GREEN : TFT_WHITE,
+            UBUNTU16_FONT);
+        gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+        gui_set_parent(node, status);
+        gui_make_vsplit(&rows, GUI_SPLIT_RELATIVE, 3, 33, 33, 34);
+        gui_set_parent(rows, layout);
+        for (size_t slot = 0; slot < 3; ++slot) {
+            const size_t i = offset + slot;
+            if (i >= count) {
+                gui_make_vsplit(&node, GUI_SPLIT_RELATIVE, 1, 100);
+                gui_set_parent(node, rows);
+                continue;
+            }
+            gui_view_node_t *row, *button;
+            gui_make_button(&button, TFT_BLACK, GUI_BLOCKSTREAM_JADE_GREEN, BTN_S3PRO_SECURITY_INFO_0 + i, NULL);
+            gui_set_parent(button, rows);
+            gui_set_borders(button, GUI_BLOCKSTREAM_BUTTONBORDER_GREY, 1, GUI_BORDER_BOTTOM);
+            gui_make_hsplit(&row, GUI_SPLIT_RELATIVE, 3, 64, 26, 10);
+            gui_set_parent(row, button);
+            gui_make_text_font(&node, labels[i], TFT_WHITE, UBUNTU16_FONT);
+            gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
+            gui_set_parent(node, row);
+            const bool active = strcmp(states[i], "ACTIVE") == 0;
+            gui_make_text_font(&node, states[i], active ? GUI_BLOCKSTREAM_JADE_GREEN : TFT_WHITE, UBUNTU16_FONT);
+            gui_set_colors(node, active ? GUI_BLOCKSTREAM_JADE_GREEN : TFT_WHITE, TFT_WHITE);
+            gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+            gui_set_parent(node, row);
+            gui_make_icon(&node, &s3pro_security_info_icon, TFT_WHITE, NULL);
+            gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+            gui_set_parent(node, row);
+        }
+        // Equal button colours are transparent when unfocused; use an explicit fill child.
+        gui_view_node_t *next_fill, *next_text;
+        gui_make_fill(&next_fill, GUI_BLOCKSTREAM_JADE_GREEN, FILL_PLAIN, NULL);
+        gui_make_text_font(&next_text, "Next", TFT_WHITE, GUI_DEFAULT_FONT);
+        gui_set_align(next_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+        gui_set_parent(next_text, next_fill);
+        btn_data_t next = { .content = next_fill, .ev_id = BTN_YES, .borders = GUI_BORDER_ALL };
+        add_button(layout, &next);
+        gui_set_colors(next.btn, GUI_BLOCKSTREAM_JADE_GREEN, GUI_BLOCKSTREAM_JADE_GREEN);
+        gui_set_borders(next.btn, GUI_BLOCKSTREAM_JADE_GREEN, 2, GUI_BORDER_ALL);
+        gui_set_borders_selected_color(next.btn, TFT_WHITE);
+#ifdef CONFIG_DISPLAY_TOUCH_DIRECT
+        __atomic_store_n(&page->touch_home_enabled, true, __ATOMIC_RELEASE);
+#endif
+        gui_set_current_activity_ex(page, true);
+        int32_t event;
+        bool detail = false;
+        while (gui_activity_wait_event(page, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)) {
+#ifdef CONFIG_DISPLAY_TOUCH_DIRECT
+            if (event == BTN_S3PRO_TOUCH_HOME || gui_s3pro_home_pending()) {
+                return false;
+            }
+#endif
+            if (event == BTN_BACK) {
+                return false;
+            }
+            if (event == BTN_YES) {
+                if (offset + 3 < count) {
+                    offset += 3;
+                    detail = true;
+                    break;
+                }
+                return true;
+            }
+            if (event >= BTN_S3PRO_SECURITY_INFO_0 && event <= BTN_S3PRO_SECURITY_INFO_3) {
+                const size_t i = event - BTN_S3PRO_SECURITY_INFO_0;
+                if (i < offset || i >= offset + 3 || i >= count) {
+                    continue;
+                }
+                const char* info_lines[] = { lines[i], explanations[i][0], explanations[i][1], explanations[i][2] };
+                // Done returns to the same guide page; Back exits the detail too.
+                s3pro_info_page("Security Info", info_lines, 4, false);
+#ifdef CONFIG_DISPLAY_TOUCH_DIRECT
+                if (gui_s3pro_home_pending()) {
+                    return false;
+                }
+#endif
+                detail = true;
+                break;
+            }
+        }
+        if (!detail) {
+            return false;
+        }
+    }
+}
+#endif
+
 static void s3pro_show_security_center(void)
 {
     // Do not infer eFuse state from sdkconfig. Virtual fuses are not proof
@@ -2205,7 +2328,15 @@ static void s3pro_show_security_center(void)
         pad ? "Pad JTAG: Hard disabled" : "Pad JTAG: Hard lock not set",
         usb ? "USB JTAG: Disabled" : "USB JTAG: Disable fuse not set"
     };
-    if (!s3pro_info_page("Security Center", lines, 4, true)) {
+    const char* lines_help[][3] = {
+        { "Hardware protection", "Boots trusted signed firmware", "Not a full firmware audit" },
+        { "Hardware protection", "Encrypts internal flash", "Release mode limits access" },
+        { "Hardware debug protection", "Pad JTAG disable fuse", "Clear does not prove access" },
+        { "Hardware debug protection", "USB debug disable fuses", "Clear does not prove access" }
+    };
+    const char* lines_labels[] = { "Secure Boot v2", "Flash Encryption", "Pad JTAG Lock", "USB JTAG Lock" };
+    const char* lines_states[] = { sb ? "ACTIVE" : "OFF", fe == ESP_FLASH_ENC_MODE_RELEASE ? "ACTIVE" : fe == ESP_FLASH_ENC_MODE_DEVELOPMENT ? "DEV MODE" : "OFF", pad ? "ACTIVE" : "NOT SET", usb ? "ACTIVE" : "NOT SET" };
+    if (!s3pro_security_guide_page("Security Center", lines, lines_help, 4, true, lines_labels, lines_states)) {
         return;
     }
     // Report the actual raw fuse effects; a clear per-interface fuse is
@@ -2221,7 +2352,15 @@ static void s3pro_show_security_center(void)
         otg_dl ? "USB OTG ROM fuse: Set" : "USB OTG ROM fuse: Clear",
         "Hardware eFuse readout"
     };
-    if (!s3pro_info_page("ROM Download", rom_lines, 4, true)) {
+    const char* rom_lines_help[][3] = {
+        { "Hardware protection", "Controls ROM download mode", "Secure mode is not disabled" },
+        { "Hardware interface fuse", "USB serial download path", "Global lock may also apply" },
+        { "Hardware interface fuse", "USB OTG download path", "Global lock may also apply" },
+        { "Read-only hardware data", "Actual eFuse configuration", "No fuses are modified" }
+    };
+    const char* rom_lines_labels[] = { "ROM Download Lock", "USB Serial ROM Lock", "USB OTG ROM Fuse", "Hardware eFuse Readout" };
+    const char* rom_lines_states[] = { rom ? "ACTIVE" : secure_dl ? "SECURE" : "OPEN", serial_dl ? "ACTIVE" : "NOT SET", otg_dl ? "SET" : "CLEAR", "READOUT" };
+    if (!s3pro_security_guide_page("ROM Download", rom_lines, rom_lines_help, 4, true, rom_lines_labels, rom_lines_states)) {
         return;
     }
     const char* policy[] = {
@@ -2230,7 +2369,15 @@ static void s3pro_show_security_center(void)
         "OTA: physical button only",
         "Other critical: button only"
     };
-    if (!s3pro_info_page("Approval Policy", policy, 4, true)) {
+    const char* policy_help[][3] = {
+        { "Firmware approval policy", "Protected touch requires hold", "Not a runtime self-test" },
+        { "Firmware approval policy", "Physical confirmation option", "Not a runtime self-test" },
+        { "Firmware approval policy", "OTA requires physical input", "Not a runtime self-test" },
+        { "Firmware approval policy", "Other critical actions", "Not a runtime self-test" }
+    };
+    const char* policy_labels[] = { "TX / Message Hold", "Physical Button Option", "OTA Approval", "Other Critical Actions" };
+    const char* policy_states[] = { "3 SEC", "POLICY", "POLICY", "POLICY" };
+    if (!s3pro_security_guide_page("Approval Policy", policy, policy_help, 4, false, policy_labels, policy_states)) {
         return;
     }
     const char* interfaces[] = {
@@ -2251,7 +2398,15 @@ static void s3pro_show_security_center(void)
 #endif
         "Not a runtime radio check"
     };
-    if (!s3pro_info_page("Build Security", interfaces, 4, true)) {
+    const char* interfaces_help[][3] = {
+        { "Build configuration", "Bluetooth support in firmware", "Not current radio state" },
+        { "Build configuration", "USB CDC support in firmware", "Not current connection state" },
+        { "Build configuration", "Debug mode compile setting", "Not a hardware debug test" },
+        { "Configuration information", "No radio scan performed", "No settings are changed" }
+    };
+    const char* interfaces_labels[] = { "Bluetooth", "USB CDC", "Debug Build", "Radio Status" };
+    const char* interfaces_states[] = { "BUILD", "BUILD", "BUILD", "NOT TESTED" };
+    if (!s3pro_security_guide_page("Build Security", interfaces, interfaces_help, 4, false, interfaces_labels, interfaces_states)) {
         return;
     }
     const char* version_lines[] = { "Running firmware version:", running_app_info.version };

@@ -144,6 +144,8 @@ extern const uint8_t statusbar_logo_end[] asm("_binary_statusbar_small_bin_gz_en
 static void free_view_node(gui_view_node_t* node);
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+#include "s3pro_wordmark.h"
+#include "s3pro_startup_art.h"
 // Restore the original warm gold (#E7BD73), byte-swapped RGB565.
 // The DIY wordmark is deliberately independent of the selected UI theme.
 static const color_t s3pro_professional_gold = 0xEEE5;
@@ -191,23 +193,18 @@ static void make_status_bar(void)
     gui_set_parent(logo, hsplit);
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-    // Non-interactive DIY edition branding, between the original logo and device status.
+    // Pre-rendered wordmark; use the existing owned-picture lifecycle.
+    // Allocate once, like the original status-bar logo, preferably in PSRAM.
+    Picture* const wordmark_pic = JADE_MALLOC(sizeof(Picture));
+    wordmark_pic->width = 128;
+    wordmark_pic->height = 36;
+    wordmark_pic->bytes_per_pixel = 2;
+    wordmark_pic->data = JADE_MALLOC_PREFER_SPIRAM(sizeof(s3pro_wordmark_pixels));
+    memcpy(wordmark_pic->data, s3pro_wordmark_pixels, sizeof(s3pro_wordmark_pixels));
     gui_view_node_t* branding;
-    gui_make_vsplit(&branding, GUI_SPLIT_RELATIVE, 2, 50, GUI_SPLIT_FILL_REMAINING);
+    gui_make_picture(&branding, wordmark_pic);
+    gui_set_align(branding, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(branding, hsplit);
-
-    gui_view_node_t* wordmark;
-    gui_make_text_font(&wordmark, "PROFESSIONAL", s3pro_professional_gold, UBUNTU16_FONT);
-    gui_set_align(wordmark, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_set_parent(wordmark, branding);
-
-    gui_view_node_t* edition;
-    gui_make_text_font(&edition, "DIY Edition", s3pro_professional_gold, UBUNTU16_FONT);
-    gui_set_align(edition, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    // Correct the proportional font's half-pixel bearing and integer
-    // centering rounding: both visible text lines share the same ink centre.
-    gui_set_padding(edition, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 2);
-    gui_set_parent(edition, branding);
 #endif
 
     // RHS - Info ; vsplit, the status icons above and the name below
@@ -249,7 +246,8 @@ static void make_status_bar(void)
 
 #ifdef CONFIG_BT_ENABLED
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-    gui_make_text_font(&status_bar.ble_text, "F", TFT_DARKGREY, JADE_SYMBOLS_16x16_FONT);
+    // Off: red (#FF4545), in display byte-swapped RGB565.
+    gui_make_text_font(&status_bar.ble_text, "F", 0x28FA, JADE_SYMBOLS_16x16_FONT);
 #else
     gui_make_text_font(&status_bar.ble_text, "E", TFT_DARKGREY, JADE_SYMBOLS_16x16_FONT);
 #endif
@@ -2622,7 +2620,9 @@ static bool update_status_bar(const bool force_redraw)
             // "F" is the existing crossed-out glyph. Enabled but unpaired
             // and disabled are distinct states; connected wins only if enabled.
             update_text_node_text(status_bar.ble_text, !new_ble ? "F" : new_ble_connected ? "Q" : "E");
-            gui_set_color(status_bar.ble_text, new_ble ? TFT_WHITE : TFT_DARKGREY);
+            // Off: red; enabled: white; connected: cyan-blue (#00C3FF).
+            // Custom colours are in display byte-swapped RGB565.
+            gui_set_color(status_bar.ble_text, !new_ble ? 0x28FA : new_ble_connected ? 0x1F06 : TFT_WHITE);
 #else
             update_text_node_text(status_bar.ble_text, new_ble_connected ? "Q" : "E");
             gui_set_color(status_bar.ble_text, new_ble_connected ? TFT_WHITE : TFT_DARKGREY);
@@ -2831,6 +2831,7 @@ static void gui_task(void* args)
     // Loop to periodically handle gui events
     const TickType_t period = 1000 / GUI_TARGET_FRAMERATE / portTICK_PERIOD_MS;
     TickType_t last_wake = xTaskGetTickCount();
+    TickType_t next_period = period;
 
 #ifdef CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
     unsigned last_hold_progress = 0;
@@ -2842,7 +2843,7 @@ static void gui_task(void* args)
         // Wait for the next frame
         // Note: this task is never suspended, so no need to re-fetch the tick-
         // time each loop, just let vTaskDelayUntil() track the 'last_wake' count.
-        vTaskDelayUntil(&last_wake, period);
+        vTaskDelayUntil(&last_wake, next_period);
 
         // Take the gui semaphore while the gui task is awake
         S3PRO_GUI_TRACE(1);
@@ -2879,18 +2880,38 @@ static void gui_task(void* args)
 #endif
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
         // Composite only the dedicated dashboard region, on the GUI task.
-        if (fluid_update()) { updated = true; }
+        const bool fluid_updated = fluid_update();
 #endif
         // Update status bar if required
         S3PRO_GUI_TRACE(6);
         const bool force_redraw = false;
-        if (update_status_bar(force_redraw) || updated || jobs_handled) {
+        const bool status_updated = update_status_bar(force_redraw);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT) && defined(CONFIG_DISPLAY_FULL_FRAME_BUFFER)
+        // Only animation-only frames may omit the unchanged status/footer rows.
+        // All activity changes, queued jobs and other repaints retain a full flush.
+        if (fluid_updated && !status_updated && !updated && !jobs_handled && !switched_activities) {
+            const dispWin_t* a = &fluid_area->padded_constraints;
+            display_hw_flush_rows(a->y1 - GUI_DISPLAY_WINDOW.y1, a->y2 - GUI_DISPLAY_WINDOW.y1);
+        } else if (fluid_updated || status_updated || updated || jobs_handled) {
+#else
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        updated = updated || fluid_updated;
+#endif
+        if (status_updated || updated || jobs_handled) {
+#endif
             // Flush
             S3PRO_GUI_TRACE(7);
             display_flush();
             S3PRO_GUI_TRACE(8);
         }
 
+        next_period = period;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_TOUCH_DIRECT) && defined(CONFIG_DISPLAY_FULL_FRAME_BUFFER)
+        if (fluid_updated && current_activity == fluid_home) {
+            const TickType_t fast_period = pdMS_TO_TICKS(33);
+            next_period = fast_period ? fast_period : 1;
+        }
+#endif
         JADE_SEMAPHORE_GIVE(gui_mutex);
         S3PRO_GUI_TRACE(0);
     }
@@ -3685,25 +3706,16 @@ gui_activity_t* gui_display_splash(void)
     // Blank screen while awaiting attestation data upload
     if (!gui_awaiting_attestation_data()) {
 #if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
-        // Presentation only: keep the original startup activity and timing.
-        gui_view_node_t* layout;
-        gui_make_vsplit(&layout, GUI_SPLIT_RELATIVE, 4, 31, 19, 19, GUI_SPLIT_FILL_REMAINING);
-        gui_set_parent(layout, act->root_node);
-
-        gui_view_node_t* top_space;
-        gui_make_fill(&top_space, TFT_BLACK, FILL_PLAIN, layout);
-
-        gui_make_text_font(&splash_node, "Jade DIY", s3pro_professional_gold, DEJAVU24_FONT);
+        // Presentation only; retain the existing owned-picture lifecycle.
+        Picture* const pic = JADE_MALLOC(sizeof(Picture));
+        pic->width = 360;
+        pic->height = 182;
+        pic->bytes_per_pixel = 2;
+        pic->data = JADE_MALLOC_PREFER_SPIRAM(sizeof(s3pro_startup_pixels));
+        memcpy(pic->data, s3pro_startup_pixels, sizeof(s3pro_startup_pixels));
+        gui_make_picture(&splash_node, pic);
         gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-        gui_set_parent(splash_node, layout);
-
-        gui_view_node_t* edition;
-        gui_make_text_font(&edition, "P R O F E S S I O N A L", s3pro_professional_gold, DEJAVU18_FONT);
-        gui_set_align(edition, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-        gui_set_parent(edition, layout);
-
-        gui_view_node_t* bottom_space;
-        gui_make_fill(&bottom_space, TFT_BLACK, FILL_PLAIN, layout);
+        gui_set_parent(splash_node, act->root_node);
 #else
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
         Picture* const pic = get_picture(splashstart, splashend);
