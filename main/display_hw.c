@@ -445,10 +445,10 @@ static inline void switch_buffer(void)
 #endif
 
 #ifdef S3PRO_LCD_STAGED_DMA
-static esp_err_t s3pro_lcd_flush_staged(void)
+static esp_err_t s3pro_lcd_flush_staged(int first, int end)
 {
-    for (int y = 0; y < CONFIG_DISPLAY_HEIGHT; y += TRANSFER_BUFFER_LINES) {
-        const int remaining = CONFIG_DISPLAY_HEIGHT - y;
+    for (int y = first; y < end; y += TRANSFER_BUFFER_LINES) {
+        const int remaining = end - y;
         const int rows = remaining < TRANSFER_BUFFER_LINES ? remaining : TRANSFER_BUFFER_LINES;
         const size_t bytes = (size_t)CONFIG_DISPLAY_WIDTH * rows * sizeof(color_t);
 
@@ -475,6 +475,22 @@ static esp_err_t s3pro_lcd_flush_staged(void)
 }
 #endif
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA) && defined(CONFIG_DISPLAY_FULL_FRAME_BUFFER)
+void display_hw_flush_rows(int first, int end)
+{
+#ifdef S3PRO_LCD_STAGED_DMA
+    if (first >= 0 && end <= CONFIG_DISPLAY_HEIGHT && first < end) {
+        void s3pro_lcd_trace_error(uint32_t error);
+        const esp_err_t err = s3pro_lcd_flush_staged(first, end);
+        if (err != ESP_OK) { s3pro_lcd_trace_error((uint32_t)err); }
+        ESP_ERROR_CHECK(err);
+        return;
+    }
+#endif
+    display_hw_flush();
+}
+#endif
+
 #ifdef CONFIG_DISPLAY_FULL_FRAME_BUFFER
 /* flushing is only necessary and useful if we do any kind of large buffering (i.e. if we have spiram and a
  * single/double full screen buffer) */
@@ -483,7 +499,7 @@ void display_hw_flush(void)
 #ifdef S3PRO_LCD_STAGED_DMA
     // Only one PSRAM framebuffer is needed because staged flush is synchronous.
     void s3pro_lcd_trace_error(uint32_t error);
-    const esp_err_t err = s3pro_lcd_flush_staged();
+    const esp_err_t err = s3pro_lcd_flush_staged(0, CONFIG_DISPLAY_HEIGHT);
     if (err != ESP_OK) {
         s3pro_lcd_trace_error((uint32_t)err);
     }
