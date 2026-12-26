@@ -94,7 +94,13 @@ static void get_random_internal(uint8_t* bytes_out, const size_t len, const uint
     call_uint16_t_func_to_hasher(ctx, power_get_iusb);
     call_uint16_t_func_to_hasher(ctx, power_get_ibat_charge);
     call_uint16_t_func_to_hasher(ctx, power_get_ibat_discharge);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    // Supplemental, potentially observable data: no entropy credit is assumed.
+    call_uint16_t_func_to_hasher(ctx, twatch_entropy_pmu_temp_raw);
+    call_uint16_t_func_to_hasher(ctx, twatch_entropy_system_mv);
+#else
     call_uint16_t_func_to_hasher(ctx, power_get_temp);
+#endif
 #ifdef CONFIG_IDF_TARGET_ESP32
     call_uint16_t_func_to_hasher(ctx, esp32_get_temperature);
 #endif

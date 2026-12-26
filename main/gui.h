@@ -2,6 +2,11 @@
 #define GUI_H_
 
 #include "display.h"
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT) \
+    && defined(CONFIG_DISPLAY_FULL_FRAME_BUFFER) && !defined(CONFIG_HAS_CAMERA)
+#define TWATCH_FLUID_ENABLED 1
+#endif
 #include <arch/sys_arch.h>
 #include <utils/event.h>
 
@@ -51,7 +56,11 @@ extern uint8_t GUI_DEFAULT_FONT;
 #define GUI_SPLIT_FILL_REMAINING 0xFF
 
 // Number of GUI themes
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#define GUI_NUM_DISPLAY_THEMES 6
+#else
 #define GUI_NUM_DISPLAY_THEMES 5
+#endif
 
 // Bits used to enable or disable a border
 #define GUI_BORDER_TOP_BIT 0
@@ -359,7 +368,10 @@ struct gui_activity_t {
     bool twatch_home_enabled; // Opt-in: caller must safely unwind to the dashboard.
     bool twatch_home_root; // A crown press here can enter Watch Mode, not in submenus.
     bool twatch_stealth; // No touch navigation, including generic gestures.
-    bool twatch_nav_vertical; // PIN/numeric row: up, value, down.
+    bool twatch_nav_vertical; // legacy numeric row: up, value, down.
+    bool twatch_pin_mode; // exclusive local PIN buttons, no generic click
+    bool twatch_pin_armed; // guarded by gui_mutex, one event per visible value
+    bool twatch_pin_arm_pending;
     gui_view_node_t* twatch_nav_back_area; // explicit cancel on settings selectors only
 #endif
 #endif
@@ -507,6 +519,11 @@ void gui_prev(void);
 void gui_touch_update(uint16_t x, uint16_t y, bool is_pressed);
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
 void gui_touch_cancel(void);
+#ifdef TWATCH_FLUID_ENABLED
+void gui_twatch_fluid_register(gui_activity_t* act, gui_view_node_t* area);
+void gui_twatch_fluid_set_labels(const char* const labels[4]);
+int gui_twatch_fluid_take_open(void);
+#endif
 void gui_twatch_home_enable(gui_activity_t* activity);
 void gui_twatch_home_enable_root(gui_activity_t* activity);
 bool gui_twatch_crown_seen(void);
@@ -515,6 +532,8 @@ void gui_twatch_stealth_enable(gui_activity_t* activity);
 void gui_twatch_set_stealth_gate(bool active);
 bool gui_twatch_stealth_gate_active(void);
 void gui_twatch_vertical_nav(gui_activity_t* activity, gui_view_node_t* area);
+void gui_twatch_pin_enable(gui_activity_t* activity);
+void gui_twatch_pin_arm(gui_activity_t* activity);
 void gui_twatch_back_nav(gui_activity_t* activity, gui_view_node_t* area);
 bool gui_twatch_home_begin(unsigned* generation);
 void gui_twatch_home_release(unsigned generation);

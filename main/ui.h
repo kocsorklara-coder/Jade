@@ -76,6 +76,13 @@ typedef struct {
     gui_view_node_t* title;
 
     digit_entry_node_t digit_nodes[DIGIT_ENTRY_SIZE];
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    gui_view_node_t* twatch_pin_value;
+    gui_view_node_t* twatch_pin_progress;
+    gui_view_node_t* twatch_pin_back_label;
+    gui_view_node_t* twatch_pin_next_label;
+    wait_event_data_t* twatch_pin_wait;
+#endif
 
     uint8_t selected_digit;
     uint8_t current_selected_value;

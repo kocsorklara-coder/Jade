@@ -28,6 +28,9 @@ typedef struct {
 } twatch_power_info_t;
 
 void twatch_get_power_info(twatch_power_info_t* info);
+// Optional raw ADC samples for RNG mixing; zero means unavailable.
+uint16_t twatch_entropy_pmu_temp_raw(void);
+uint16_t twatch_entropy_system_mv(void);
 void twatch_refresh_auto_brightness(void);
 void twatch_haptic_set_level(uint8_t level);
 void twatch_haptic_click(void);
@@ -37,6 +40,7 @@ bool twatch_haptic_available(void);
 bool twatch_rtc_read_epoch(uint32_t* epoch);
 bool twatch_rtc_restore(void);
 bool twatch_rtc_sync_epoch(uint64_t epoch);
+bool twatch_time_apply(uint64_t epoch, bool set_rtc);
 bool twatch_motion_detected_hardware(void);
 bool twatch_power_off_available(void);
 #define TWATCH_CROWN_RELEASE 0x01U
