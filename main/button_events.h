@@ -314,6 +314,9 @@ typedef enum {
     BTN_TWATCH_PIN_PLUS,
     BTN_TWATCH_PIN_BACK,
     BTN_TWATCH_PIN_NEXT,
+    BTN_TWATCH_SECURITY_INFO_0,
+    BTN_TWATCH_SECURITY_INFO_1,
+    BTN_TWATCH_SECURITY_INFO_2,
 #endif
 
     // NOTE: Always leave these ones last as keyboard buttons use

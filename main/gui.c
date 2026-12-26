@@ -2497,7 +2497,7 @@ static void twatch_ble_status_icon(bool enabled, bool connected, char glyph[2], 
     // flag during teardown. The radio being disabled takes precedence.
     glyph[0] = !enabled ? 'F' : connected ? 'Q' : 'E';
     glyph[1] = '\0';
-    *color = !enabled ? TFT_RED : connected ? TFT_GREEN : TFT_WHITE;
+    *color = !enabled ? TFT_RED : connected ? 0x1F06 : TFT_WHITE;
 }
 #endif
 
@@ -3814,6 +3814,10 @@ extern const uint8_t splashstart[] asm("_binary_splash_bin_gz_start");
 extern const uint8_t splashend[] asm("_binary_splash_bin_gz_end");
 #endif
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#include "twatch_startup_art.h"
+#endif
+
 gui_activity_t* gui_display_splash(void)
 {
     gui_activity_t* const act = gui_make_activity();
@@ -3822,7 +3826,14 @@ gui_activity_t* gui_display_splash(void)
     // Blank screen while awaiting attestation data upload
     if (!gui_awaiting_attestation_data()) {
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
-        gui_make_text_font(&splash_node, "Jade DIY", TFT_WHITE, DEJAVU24_FONT);
+        // Owned image lifecycle, identical to the S3Pro startup renderer.
+        Picture* const pic = JADE_MALLOC(sizeof(Picture));
+        pic->width = 224;
+        pic->height = 113;
+        pic->bytes_per_pixel = 2;
+        pic->data = JADE_MALLOC_PREFER_SPIRAM(sizeof(twatch_startup_pixels));
+        memcpy(pic->data, twatch_startup_pixels, sizeof(twatch_startup_pixels));
+        gui_make_picture(&splash_node, pic);
         gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
         gui_set_parent(splash_node, act->root_node);
 #ifdef CONFIG_DISPLAY_TOUCH_DIRECT
