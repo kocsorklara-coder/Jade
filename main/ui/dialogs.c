@@ -178,7 +178,8 @@ void populate_title_bar(
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
         // Give word-labelled actions (e.g. Save) more width than symbol buttons.
         const int left = btns[0].txt && strlen(btns[0].txt) > 2 ? 24 : 18;
-        const int right = btns[1].txt && strlen(btns[1].txt) > 2 ? 24 : 18;
+        const int right = btns[1].txt && strcmp(btns[1].txt, "Hold 3s") == 0 ? 35
+            : btns[1].txt && strlen(btns[1].txt) > 2 ? 24 : 18;
         gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, left, 100 - left - right, right);
 #else
         gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 15, 70, 15);

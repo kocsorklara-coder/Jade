@@ -22,6 +22,53 @@
 #define ADDR_TEXTSPLITLEN (MAX_DISPLAY_ADDRESS_LEN / ADDR_GRID_SIZE)
 #endif // ADDRESS_STRING_GRID
 
+#if !ADDRESS_STRING_GRID && defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
+// Three groups of four characters per row, eight rows (96 characters).
+// Fixed character slots avoid proportional-font clipping at colour boundaries.
+static bool twatch_address_blue(size_t pos, size_t total)
+{
+    return pos < 8 || total - pos <= 6;
+}
+
+static gui_activity_t* make_twatch_address_page(const char* title, btn_data_t* buttons,
+    const char* address, size_t offset, size_t total)
+{
+    JADE_ASSERT(offset <= total);
+    const size_t count = total - offset < MAX_DISPLAY_ADDRESS_LEN ? total - offset : MAX_DISPLAY_ADDRESS_LEN;
+    gui_activity_t* act = gui_make_activity();
+    gui_view_node_t* parent = add_title_bar(act, title, buttons, 2, NULL);
+    gui_view_node_t* halves = make_even_split(UI_COLUMN, 2);
+    gui_set_parent(halves, parent);
+    for (size_t half = 0; half < 2; ++half) {
+        gui_view_node_t* rows = make_even_split(UI_COLUMN, 4);
+        gui_set_parent(rows, halves);
+        for (size_t y = 0; y < 4; ++y) {
+            gui_view_node_t* row;
+            gui_make_hsplit(&row, GUI_SPLIT_RELATIVE, 3, 33, 34, 33);
+            gui_set_parent(row, rows);
+            for (size_t x = 0; x < 3; ++x) {
+                gui_view_node_t* group = make_even_split(UI_ROW, 4);
+                gui_set_padding(group, GUI_MARGIN_ALL_DIFFERENT, 0, 3, 0, 3);
+                gui_set_parent(group, row);
+                for (size_t c = 0; c < 4; ++c) {
+                    const size_t i = ((half * 4 + y) * 3 + x) * 4 + c;
+                    if (i >= count) {
+                        break;
+                    }
+                    char glyph[] = { address[offset + i], '\0' };
+                    gui_view_node_t* node;
+                    gui_make_text_font(&node, glyph, twatch_address_blue(offset + i, total) ? 0x5F76 : TFT_WHITE,
+                        UBUNTU16_FONT);
+                    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+                    gui_set_parent(node, group);
+                }
+            }
+        }
+    }
+    return act;
+}
+#endif
+
 // also used in sign_tx
 gui_activity_t* make_display_address_activities(const char* title, const bool show_one_screen_tick, const char* address,
     const bool default_selection, gui_activity_t** actaddr2)
@@ -42,6 +89,9 @@ gui_activity_t* make_display_address_activities(const char* title, const bool sh
     JADE_ASSERT(num_words <= MAX_ADDRESS_SCREENS * ADDR_GRID_SIZE);
     JADE_ASSERT(words_len <= sizeof(address_words));
 #else
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    const bool is_address = strcmp(title, "Verify Address") == 0 || strcmp(title, "To Address") == 0;
+#endif
     char buf[1 + MAX_DISPLAY_ADDRESS_LEN + 1];
     const char* message[] = { buf };
 #endif // ADDRESS_STRING_GRID
@@ -66,7 +116,14 @@ gui_activity_t* make_display_address_activities(const char* title, const bool sh
         const int ret = snprintf(buf, sizeof(buf), "\n%s", address);
         JADE_ASSERT(ret > 0 && ret < sizeof(buf));
 
-        act = make_show_message_activity(message, 1, title, hdrbtns, 2, NULL, 0);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        if (is_address && addrlen) {
+            act = make_twatch_address_page(title, hdrbtns, address, 0, addrlen);
+        } else
+#endif
+        {
+            act = make_show_message_activity(message, 1, title, hdrbtns, 2, NULL, 0);
+        }
 #endif // ADDRESS_STRING_GRID
 
         gui_set_activity_initial_selection(show_one_screen_tick && default_selection ? hdrbtns[1].btn : hdrbtns[0].btn);
@@ -91,7 +148,14 @@ gui_activity_t* make_display_address_activities(const char* title, const bool sh
         ret = snprintf(buf, sizeof(buf), "\n%.*s", MAX_DISPLAY_ADDRESS_LEN, address);
         JADE_ASSERT(ret > 0 && ret < sizeof(buf));
 
-        act = make_show_message_activity(message, 1, titlebuf, hdrbtns1, 2, NULL, 0);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        if (is_address && addrlen) {
+            act = make_twatch_address_page(titlebuf, hdrbtns1, address, 0, addrlen);
+        } else
+#endif
+        {
+            act = make_show_message_activity(message, 1, titlebuf, hdrbtns1, 2, NULL, 0);
+        }
 #endif // ADDRESS_STRING_GRID
 
         gui_set_activity_initial_selection(hdrbtns1[1].btn);
@@ -112,7 +176,14 @@ gui_activity_t* make_display_address_activities(const char* title, const bool sh
         ret = snprintf(buf, sizeof(buf), "\n%s", address + MAX_DISPLAY_ADDRESS_LEN);
         JADE_ASSERT(ret > 0 && ret < sizeof(buf));
 
-        *actaddr2 = make_show_message_activity(message, 1, titlebuf, hdrbtns2, 2, NULL, 0);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        if (is_address && addrlen) {
+            *actaddr2 = make_twatch_address_page(titlebuf, hdrbtns2, address, MAX_DISPLAY_ADDRESS_LEN, addrlen);
+        } else
+#endif
+        {
+            *actaddr2 = make_show_message_activity(message, 1, titlebuf, hdrbtns2, 2, NULL, 0);
+        }
 #endif // ADDRESS_STRING_GRID
 
         gui_set_activity_initial_selection(default_selection ? hdrbtns2[1].btn : hdrbtns2[0].btn);

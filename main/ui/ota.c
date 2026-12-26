@@ -69,7 +69,7 @@ static gui_activity_t* make_ota_versions_activities(const char* current_version,
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_OTA_REJECT },
         {
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
-            .txt = "3s", .font = GUI_DEFAULT_FONT,
+            .txt = "Hold 3s", .font = UBUNTU16_FONT,
 #else
             .txt = "S", .font = VARIOUS_SYMBOLS_FONT,
 #endif
