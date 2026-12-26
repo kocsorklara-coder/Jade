@@ -22,6 +22,7 @@ extern const uint8_t telecend[] asm("_binary_telec_bin_gz_end");
 #endif
 #endif
 
+#ifndef TWATCH_FLUID_ENABLED
 static gui_view_node_t* make_home_screen_panel_item(const color_t color, home_menu_entry_t* entry)
 {
     JADE_ASSERT(entry);
@@ -49,6 +50,8 @@ static gui_view_node_t* make_home_screen_panel_item(const color_t color, home_me
 
     return item;
 }
+
+#endif
 
 static const char* get_home_screen_title(const char* device_name)
 {
@@ -90,6 +93,11 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
     gui_make_vsplit(&vsplit, GUI_SPLIT_RELATIVE, 2, 75, 25);
     gui_set_parent(vsplit, act->root_node);
 
+#ifdef TWATCH_FLUID_ENABLED
+    gui_make_fill(&node, TFT_BLACK, FILL_PLAIN, vsplit);
+    gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 5, 0, 2, 0);
+    gui_twatch_fluid_register(act, node);
+#else
     // Main area, scrolling horizontal menu, in two sections - this/next
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 65, 35);
     const size_t toppad = (CONFIG_DISPLAY_HEIGHT > 200) ? (CONFIG_DISPLAY_HEIGHT - 180) / 2 : 8;
@@ -116,6 +124,8 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
     gui_twatch_scroll_labels(next_entry->text);
 #endif
+
+#endif // TWATCH_FLUID_ENABLED
 
     // Footer, three labels - status light + status, fw-version/wallet-id label
     gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 9, 44, 47);

@@ -5,6 +5,7 @@
 #include "../gui.h"
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
 #include "../idletimer.h"
+#include "../ui.h"
 #endif
 #include "../jade_assert.h"
 #include "../jade_tasks.h"
@@ -36,12 +37,14 @@
 #include <services/gap/ble_svc_gap.h>
 #include <services/gatt/ble_svc_gatt.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wally_core.h>
 #include <wally_crypto.h>
 
 #define BLE_CONNECTION_TIMEOUT_MS 5000
+
 
 // 6E400001-B5A3-F393-E0A9-E50E24DCCA9E
 static const ble_uuid128_t service_uuid
@@ -55,22 +58,67 @@ static const ble_uuid128_t tx_chr_uuid
 static const ble_uuid128_t rx_chr_uuid
     = BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x02, 0x00, 0x40, 0x6e);
 
-static bool ble_is_enabled = false;
-static bool ble_is_connected = false;
+static atomic_bool ble_is_enabled = false;
+static atomic_bool ble_is_connected = false;
 static uint16_t tx_val_handle;
 static uint16_t rx_val_handle;
 static size_t ble_read = 0;
 static uint8_t own_addr_type = BLE_OWN_ADDR_RANDOM;
 static uint8_t* full_ble_data_in = NULL;
 static TickType_t last_processing_time = 0;
-static uint16_t peer_conn_handle = 0;
+static atomic_uint peer_conn_handle = 0;
+static atomic_uint ble_session = 0;
+static atomic_int indication_status = -1;
 static const size_t ATT_OVERHEAD = 3;
 static const size_t MAX_BLE_ATTR_SIZE = 512;
-static size_t ble_max_write_size = 0;
+static atomic_uint ble_max_write_size = 0;
 static TaskHandle_t* p_ble_writer_handle = NULL;
 static SemaphoreHandle_t ble_writer_shutdown_done = NULL;
 
 gui_activity_t* make_ble_confirmation_activity(uint32_t numcmp);
+
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+// LE Secure Connections Numeric Comparison, not a passkey-entry challenge.
+// The first bond requires deliberate local approval; reconnection uses the
+// existing authenticated bond without inventing a second application PIN.
+#define TWATCH_BLE_CONFIRM_TIMEOUT_MS 25000
+// Reserve a positive event-ID range outside all static button/keyboard IDs.
+// The NimBLE host handles these requests serially. A stale event from an
+// earlier pairing challenge must not accept a later numeric comparison.
+static uint32_t twatch_ble_challenge_serial;
+static gui_activity_t* twatch_make_ble_confirmation(uint32_t numcmp, uint32_t confirm_event, uint32_t deny_event)
+{
+    JADE_ASSERT(numcmp <= 999999);
+    char value[8];
+    const int n = snprintf(value, sizeof(value), "%06lu", (unsigned long)numcmp);
+    JADE_ASSERT(n == 6);
+    gui_activity_t* const act = gui_make_activity();
+    gui_view_node_t* parent = add_title_bar(act, "Pair Bluetooth", NULL, 0, NULL);
+    gui_view_node_t *layout, *node, *fill;
+    gui_make_vsplit(&layout, GUI_SPLIT_RELATIVE, 4, 18, 30, 22, 30);
+    gui_set_parent(layout, parent);
+    gui_make_text_font(&node, "Match both screens", TFT_WHITE, GUI_DEFAULT_FONT);
+    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(node, layout);
+    gui_make_fill(&fill, gui_get_highlight_color(), FILL_PLAIN, layout);
+    gui_set_margins(fill, GUI_MARGIN_ALL_DIFFERENT, 2, 12, 2, 12);
+    gui_make_text_font(&node, value, TFT_WHITE, DEJAVU24_FONT);
+    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(node, fill);
+    gui_make_text_font(&node, "Compare; do not type", TFT_WHITE, GUI_TITLE_FONT);
+    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(node, layout);
+    btn_data_t buttons[] = {
+        { .txt = "Deny", .font = GUI_DEFAULT_FONT, .ev_id = deny_event,
+            .borders = GUI_BORDER_TOPRIGHT },
+        { .txt = "Hold Pair", .font = GUI_DEFAULT_FONT, .ev_id = confirm_event,
+            .borders = GUI_BORDER_TOPLEFT, .is_critical = true }
+    };
+    add_buttons(layout, UI_ROW, buttons, 2);
+    gui_set_activity_initial_selection(buttons[0].btn);
+    return act;
+}
+#endif
 
 // Max write size is min(mtu - 3, 512).
 // 1. Must leave 3 bytes for headers
@@ -99,6 +147,7 @@ static int gatt_chr_event(
         uint16_t new_data_len = OS_MBUF_PKTLEN(ctxt->om);
         JADE_LOGI("Reading %u bytes from ble device", new_data_len);
 
+        uint16_t offset = 0;
         while (new_data_len) {
             // Copy as many bytes as possible into the ble read buffer.
             // The read buffer can never become full: if it fills up with
@@ -110,10 +159,13 @@ static int gatt_chr_event(
             // assert copy_len fits in uint16_t as a belt-n-braces sanity check.
             JADE_ASSERT(copy_len <= 0xffff);
 
-            uint16_t out_len;
-            const int rc = ble_hs_mbuf_to_flat(ctxt->om, ble_data_in + ble_read, copy_len, &out_len);
-            JADE_ASSERT(rc == 0);
-            JADE_ASSERT(out_len == copy_len);
+            const int rc = os_mbuf_copydata(ctxt->om, offset, copy_len, ble_data_in + ble_read);
+            if (rc != 0) {
+                wally_bzero(ble_data_in, ble_read + copy_len);
+                ble_read = 0;
+                return BLE_ATT_ERR_UNLIKELY;
+            }
+            offset += copy_len;
 
             // Pass data through to the common handler
             handle_data(full_ble_data_in, &ble_read, copy_len, &last_processing_time);
@@ -310,20 +362,37 @@ bool write_ble(const uint8_t* msg, const size_t towrite, void* ignore)
 
     JADE_LOGD("Request to write %u bytes", towrite);
 
+    const unsigned session = ble_session;
+    const uint16_t conn = peer_conn_handle;
     size_t written = 0;
     while (written < towrite) {
-        const size_t writenow = written + ble_max_write_size <= towrite ? ble_max_write_size : towrite - written;
+        if (!ble_is_enabled || !ble_is_connected || session != ble_session) {
+            return false;
+        }
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(conn, &desc) != 0 || !desc.sec_state.encrypted || !desc.sec_state.authenticated) {
+            return false;
+        }
+        const size_t limit = ble_max_write_size;
+        if (!limit) {
+            return false;
+        }
+        const size_t writenow = towrite - written > limit ? limit : towrite - written;
         int rc = 0, try = 0;
         const int max_tries = 13 * 16 + 1; // 209, i.e. approx 2s of 10ms waits
 
         do {
+            if (!ble_is_enabled || !ble_is_connected || session != ble_session) {
+                return false;
+            }
             ++try;
+            indication_status = -1;
             // os_mbuf data is consumed by indicate_custom, regardless of the outcome
             struct os_mbuf* data = ble_hs_mbuf_from_flat(msg + written, writenow);
             if (!data) {
                 rc = ESP_FAIL;
             } else {
-                rc = ble_gatts_indicate_custom(peer_conn_handle, tx_val_handle, data);
+                rc = ble_gatts_indicate_custom(conn, tx_val_handle, data);
             }
             if (rc != 0) {
                 if ((try % 16) == 1) {
@@ -342,8 +411,18 @@ bool write_ble(const uint8_t* msg, const size_t towrite, void* ignore)
         }
 
         JADE_LOGD("written %u bytes", writenow);
+        const TickType_t start = xTaskGetTickCount();
+        while (indication_status == -1 && ble_is_enabled && ble_is_connected && session == ble_session
+            && xTaskGetTickCount() - start < pdMS_TO_TICKS(5000)) {
+            vTaskDelay(pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1);
+        }
+        if (!ble_is_enabled || !ble_is_connected || session != ble_session || indication_status != BLE_HS_EDONE) {
+            if (ble_is_enabled && session == ble_session) {
+                ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+            }
+            return false;
+        }
         written += writenow;
-        xTaskNotifyWait(0x00, ULONG_MAX, NULL, portMAX_DELAY);
     }
     return true;
 }
@@ -404,6 +483,21 @@ static void ble_on_sync(void)
     own_addr_type = BLE_OWN_ADDR_RANDOM;
     rc = ble_hs_pvcy_rpa_config(1);
     JADE_ASSERT_MSG(rc == 0, "Error from ble_hs_pvcy_rpa_config(1); rc=%d", rc);
+#elif defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    // Use a stable controller identity and resolvable private advertising addresses.
+    // Generating a new static random identity on each host sync invalidates bonding.
+    uint8_t public_addr[6];
+    rc = ble_hs_util_ensure_addr(0);
+    if (rc != 0) {
+        JADE_LOGE("BLE identity initialization failed: %d", rc);
+        return;
+    }
+    rc = ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, public_addr, NULL);
+    if (rc != 0) {
+        JADE_LOGE("Stable BLE public identity unavailable: %d", rc);
+        return;
+    }
+    own_addr_type = BLE_OWN_ADDR_RPA_PUBLIC_DEFAULT;
 #else
     // NOTE: need to generate and set a new address if using ble_hs_util_ensure_addr(1) or will receive
     // error BLE_HS_EROLE when trying to re-start advertising (ble_gap_adv_start() failed with error 530)
@@ -550,6 +644,8 @@ void ble_stop(void)
 
     // flag tasks to die
     ble_is_enabled = false;
+    ble_is_connected = false;
+    ++ble_session;
 
     // Log errors but carry on
     const int ret = nimble_port_stop();
@@ -624,8 +720,9 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
         wally_bzero(full_ble_data_in + 1, ble_read);
         ble_read = 0;
         ble_print_conn_desc(&event->disconnect.conn);
-        peer_conn_handle = 0;
         ble_is_connected = false;
+        ++ble_session;
+        peer_conn_handle = 0;
 
         // Restart advertising if ble enabled
         if (ble_is_enabled) {
@@ -671,10 +768,10 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_TX:
-        // ble device got our notification, we can send the next msg
-        JADE_LOGI("notify tx received, notifying writer");
-        if (p_ble_writer_handle != NULL) {
-            xTaskNotify(*p_ble_writer_handle, 0, eNoAction);
+        // Status zero means queued/sent, not acknowledged by the peer.
+        if (event->notify_tx.indication && event->notify_tx.attr_handle == tx_val_handle
+            && event->notify_tx.conn_handle == peer_conn_handle && event->notify_tx.status != 0) {
+            indication_status = event->notify_tx.status;
         }
         break;
 
@@ -710,9 +807,14 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
 
         // Cache the last peer to subscribe to the tx val (so they can be notified)
         if (event->subscribe.attr_handle == tx_val_handle) {
-            peer_conn_handle = event->subscribe.conn_handle;
+            if (!event->subscribe.cur_indicate) {
+                ble_is_connected = false;
+                ++ble_session;
+            } else {
+                peer_conn_handle = event->subscribe.conn_handle;
+                ble_is_connected = true;
+            }
         }
-        ble_is_connected = true;
         return 0;
 
     case BLE_GAP_EVENT_MTU:
@@ -724,6 +826,13 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
     case BLE_GAP_EVENT_REPEAT_PAIRING:
         JADE_LOGI("Repeat pairing");
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        // A peer may not erase its established identity merely by asking
+        // to pair again. Normal reconnect uses the existing keys. If those
+        // keys were lost on the phone, explicitly Reset Pairings on Jade.
+        JADE_LOGW("Repeat pairing refused; existing bond retained");
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
+#else
         // Delete the old bond information.
         rc = ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
         JADE_ASSERT(rc == 0);
@@ -732,6 +841,7 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
         // Return BLE_GAP_REPEAT_PAIRING_RETRY to indicate that the host should
         // continue with the pairing operation (ie. re-do the NUMCMP)
         return BLE_GAP_REPEAT_PAIRING_RETRY;
+#endif
 
     case BLE_GAP_EVENT_PASSKEY_ACTION:
         JADE_LOGI("PASSKEY_ACTION_EVENT started: %d", event->passkey.params.action);
@@ -745,7 +855,9 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
             // (Eg. when both are DisplayYesNo).  This is the supported option.
             JADE_LOGI("PASSKEY_ACTION_EVENT: NUMCMP");
             pkey.action = event->passkey.params.action;
+#if !defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
             JADE_LOGI("Passkey on device's display: %ld", event->passkey.params.numcmp);
+#endif
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
             // Stealth mode never presents a pairing dialog, including if
@@ -758,36 +870,48 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
 #endif
             // Display passkey on Jade GUI and get confirm/deny response - assume deny after timeout
             gui_activity_t* const prior_activity = gui_current_activity();
-            gui_activity_t* const act = make_ble_confirmation_activity(event->passkey.params.numcmp);
-
-            JADE_LOGI("Showing BLE confirm screen");
-            gui_set_current_activity(act);
-
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
-            (void)idletimer_register_activity(true);
+            if (event->passkey.params.numcmp > 999999) {
+                pkey.numcmp_accept = 0;
+                (void)ble_sm_inject_io(event->passkey.conn_handle, &pkey);
+                return 0;
+            }
+            const int32_t confirm_event = (int32_t)(UINT32_C(0x40000000)
+                | ((++twatch_ble_challenge_serial & UINT32_C(0x1fffffff)) << 1));
+            const int32_t deny_event = confirm_event + 1;
+            gui_activity_t* const act = twatch_make_ble_confirmation(event->passkey.params.numcmp,
+                (uint32_t)confirm_event, (uint32_t)deny_event);
             int32_t ev_id = BTN_EVENT_TIMEOUT;
             wait_event_data_t* const data = gui_activity_make_wait_event_data(act);
             JADE_ASSERT(data);
-            gui_activity_register_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, data);
-            // Do not repeatedly allocate wait states. This preserves the
-            // original indefinite wait in normal wallet mode, but stopping
-            // BLE for stealth can always finish even during a pairing race.
-            while (!gui_twatch_stealth_gate_active() && ble_is_enabled) {
+            // Subscribe before displaying the screen; no lost first response.
+            gui_activity_register_event(act, GUI_BUTTON_EVENT, confirm_event, sync_wait_event_handler, data);
+            gui_activity_register_event(act, GUI_BUTTON_EVENT, deny_event, sync_wait_event_handler, data);
+            (void)idletimer_register_activity(true);
+            gui_set_current_activity(act);
+            const TickType_t started = xTaskGetTickCount();
+            while (!gui_twatch_stealth_gate_active() && ble_is_enabled
+                && xTaskGetTickCount() - started < pdMS_TO_TICKS(TWATCH_BLE_CONFIRM_TIMEOUT_MS)) {
                 const esp_err_t wait = sync_wait_event(data, NULL, &ev_id, NULL, pdMS_TO_TICKS(100));
                 if (wait != ESP_NO_EVENT) {
-                    if (wait != ESP_OK) {
+                    if (wait != ESP_OK || gui_current_activity() != act) {
                         ev_id = BTN_EVENT_TIMEOUT;
                     }
                     break;
                 }
             }
-            if (gui_twatch_stealth_gate_active() || !ble_is_enabled) {
+            if (gui_twatch_stealth_gate_active() || !ble_is_enabled || gui_current_activity() != act
+                || xTaskGetTickCount() - started >= pdMS_TO_TICKS(TWATCH_BLE_CONFIRM_TIMEOUT_MS)) {
                 ev_id = BTN_EVENT_TIMEOUT;
             }
 #else
-            const int32_t ev_id = gui_activity_wait_button(act, BTN_BLE_CONFIRM);
+            gui_activity_t* const act = make_ble_confirmation_activity(event->passkey.params.numcmp);
+            JADE_LOGI("Showing BLE confirm screen");
+            gui_set_current_activity(act);
+            const int32_t confirm_event = BTN_BLE_CONFIRM;
+            const int32_t ev_id = gui_activity_wait_button(act, confirm_event);
 #endif
-            if (ev_id == BTN_BLE_CONFIRM) {
+            if (ev_id == confirm_event) {
                 // Confirmed
                 JADE_LOGI("User pressed confirm");
                 pkey.numcmp_accept = 1;
@@ -813,8 +937,13 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
                         BLE_HS_SM_US_ERR(BLE_SM_ERR_NUMCMP));
                 }
 
+                // Rejecting a pairing must not delete any previously stored bond.
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+                rc = ble_gap_terminate(event->passkey.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+#else
                 // fully disconnect peer
                 rc = ble_gap_unpair(&desc.peer_id_addr);
+#endif
                 if (rc != 0) {
                     JADE_LOGE("Failed to disconnect peer, error: %d", rc);
                 }

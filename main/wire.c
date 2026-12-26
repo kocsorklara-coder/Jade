@@ -2,6 +2,7 @@
 #include "wire.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <cbor.h>
@@ -118,9 +119,10 @@ void handle_data(uint8_t* full_data_in, size_t* read_ptr, const size_t new_data_
     JADE_LOGD("%u new of %u total %sbytes at tick %lu (prev %lu) from %d", new_data_len, *read_ptr + new_data_len,
         have_stale ? "stale " : "", now, *last_processing_time, ctx.source);
 
+    size_t pending_len = new_data_len;
     while (true) {
         // Try parsing an RPC message from the buffer plus the new data
-        const size_t parse_len = *read_ptr + new_data_len;
+        const size_t parse_len = *read_ptr + pending_len;
         size_t msg_len = get_msg_len(&ctx, data_in, parse_len);
 
         if (msg_len == 0) {
@@ -148,7 +150,9 @@ void handle_data(uint8_t* full_data_in, size_t* read_ptr, const size_t new_data_
         } else {
             // We have a valid looking RPC message in ctx.value:
             // Handle it immediately, or give it to the main task queue to handle
-            if (handle_immediate_message(&ctx) || jade_process_push_in_message(full_data_in, msg_len + 1)) {
+            const bool immediate = handle_immediate_message(&ctx);
+            const bool accepted = immediate || jade_process_push_in_message(full_data_in, msg_len + 1);
+            if (accepted) {
                 const bool is_ui = false; // Not UI activity
                 idletimer_register_activity(is_ui); // Message handled
             } else {
@@ -170,7 +174,8 @@ void handle_data(uint8_t* full_data_in, size_t* read_ptr, const size_t new_data_
         const size_t remaining_len = parse_len - msg_len;
         memmove(data_in, data_in + msg_len, remaining_len);
         wally_bzero(data_in + remaining_len, msg_len);
-        *read_ptr -= msg_len;
+        *read_ptr = remaining_len;
+        pending_len = 0;
         have_stale = false;
     }
 }

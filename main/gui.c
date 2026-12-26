@@ -276,6 +276,11 @@ void gui_set_highlight_color(const uint8_t theme)
     case 4:
         gui_highlight_color = GUI_BLOCKSTREAM_HIGHTLIGHT_LIGHTGREY;
         break;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    case 5:
+        gui_highlight_color = GUI_BLOCKSTREAM_HIGHTLIGHT_DEFAULT; // original Blockstream Jade green
+        break;
+#endif
     default:
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
         gui_highlight_color = 0x2639; // restrained dark amber; white text stays readable
@@ -615,7 +620,7 @@ static void select_action(gui_activity_t* activity)
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
     // The watch's virtual select strip is not a trusted approval button.
     // Only the validated direct-touch path may post a critical button event.
-    if (data->is_critical || !current->node->is_active) {
+    if (activity->twatch_pin_mode || data->is_critical || !current->node->is_active) {
         return;
     }
 #endif
@@ -2593,6 +2598,10 @@ static bool update_status_bar(const bool force_redraw)
     return updated;
 }
 
+#ifdef TWATCH_FLUID_ENABLED
+#include "twatch_fluid_gui.inc"
+#endif
+
 // Process queue of jobs - always drain entire queue
 static size_t handle_gui_input_queue(bool* switched_activities)
 {
@@ -2635,10 +2644,21 @@ static size_t handle_gui_input_queue(bool* switched_activities)
                 }
             }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+            if (current_activity && current_activity->twatch_pin_mode) {
+                // Invalidate the old press; a return to the same entry screen
+                // requires the fresh rendered selection to be visible again.
+                current_activity->twatch_pin_arm_pending |= current_activity->twatch_pin_armed;
+                current_activity->twatch_pin_armed = false;
+            }
+#endif
             // Set the current_activity to the new one, and render it
             current_activity = job->new_activity;
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
             ++twatch_activity_generation;
+#ifdef TWATCH_FLUID_ENABLED
+            twfluid_activity_changed();
+#endif
             twatch_hold_seconds = 0;
             twatch_redraw_requested = false;
 #endif
@@ -2760,11 +2780,23 @@ static void gui_task(void* args)
 
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
         if (twatch_redraw_requested) {
+#ifdef TWATCH_FLUID_ENABLED
+            if (current_activity == twfluid_home) { twfluid_dirty = true; }
+#endif
             twatch_redraw_requested = false;
             if (current_activity && current_activity->root_node && !switched_activities) {
                 repaint_node(current_activity->root_node);
                 updated = true;
             }
+        }
+#endif
+#ifdef TWATCH_FLUID_ENABLED
+        // Native root repaints can cover the carousel; repaint only that area.
+        if (current_activity == twfluid_home && (switched_activities || jobs_handled)) {
+            twfluid_dirty = true;
+        }
+        if (twfluid_update()) {
+            updated = true;
         }
 #endif
         // Update status bar if required
@@ -2774,6 +2806,13 @@ static void gui_task(void* args)
             display_flush();
         }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (current_activity && current_activity->twatch_pin_mode && current_activity->twatch_pin_arm_pending
+            && !current_activity->root_node->is_first_render) {
+            current_activity->twatch_pin_arm_pending = false;
+            current_activity->twatch_pin_armed = true;
+        }
+#endif
         JADE_SEMAPHORE_GIVE(gui_mutex);
     }
 
@@ -2894,6 +2933,25 @@ void gui_twatch_vertical_nav(gui_activity_t* activity, gui_view_node_t* area)
     JADE_SEMAPHORE_GIVE(gui_mutex);
 }
 
+void gui_twatch_pin_enable(gui_activity_t* activity)
+{
+    JADE_ASSERT(activity && !activity->twatch_home_enabled && !activity->twatch_stealth);
+    JADE_SEMAPHORE_TAKE(gui_mutex);
+    activity->twatch_pin_mode = true;
+    activity->twatch_pin_armed = false;
+    activity->twatch_pin_arm_pending = false;
+    JADE_SEMAPHORE_GIVE(gui_mutex);
+}
+
+void gui_twatch_pin_arm(gui_activity_t* activity)
+{
+    JADE_ASSERT(activity && activity->twatch_pin_mode);
+    JADE_SEMAPHORE_TAKE(gui_mutex);
+    activity->twatch_pin_armed = false;
+    activity->twatch_pin_arm_pending = true;
+    JADE_SEMAPHORE_GIVE(gui_mutex);
+}
+
 bool gui_twatch_home_begin(unsigned* generation)
 {
     JADE_ASSERT(generation);
@@ -3003,6 +3061,9 @@ typedef struct {
     unsigned generation;
     TickType_t last_sample;
     uint16_t last_x, last_y;
+#ifdef TWATCH_FLUID_ENABLED
+    bool fluid_home_press;
+#endif
 #endif
 } touch_press_t;
 static touch_press_t touch_press = { 0 };
@@ -3137,6 +3198,76 @@ static void touch_nav_tap(const gui_activity_t* activity, const uint16_t x, cons
 // interpreted as a lift followed by a new press while the finger stays down.
 static bool twatch_touch_blocked;
 
+#ifdef TWATCH_FLUID_ENABLED
+static void twfluid_cancel_press(void)
+{
+    twatch_fluid_cancel(&twfluid);
+    twfluid_open_pending = false;
+    twfluid_dirty = true;
+}
+
+static bool twfluid_touch(uint16_t x, uint16_t y, bool pressed, TickType_t now)
+{
+    const bool captured = touch_press.fluid_home_press;
+    const bool root = current_activity && current_activity == twfluid_home;
+    if (!captured && (touch_press.is_pressed || !pressed || !root)) {
+        return false;
+    }
+    const dispWin_t* a = &twfluid_area->padded_constraints;
+    const int pitch = twfluid_pitch(a);
+    const bool inside = !twfluid_area->is_first_render && x >= a->x1 && x < a->x2
+        && y >= a->y1 && y < a->y2 - 18;
+    const uint32_t ms = pdTICKS_TO_MS(now);
+    if (!captured) {
+        const bool woke = idletimer_register_activity(true);
+        touch_press = (touch_press_t){ .activity = current_activity, .generation = twatch_activity_generation,
+            .start = now, .last_sample = now, .x = x, .y = y, .last_x = x, .last_y = y,
+            .is_pressed = true, .fluid_home_press = true,
+            .is_done = woke || !inside || pitch <= 0 || twfluid_open_pending };
+        if (!touch_press.is_done) {
+            twatch_fluid_begin(&twfluid, x, y, ms);
+            twatch_haptic_click();
+        }
+    } else {
+        const bool stale = !root || touch_press.activity != current_activity
+            || touch_press.generation != twatch_activity_generation
+            || now - touch_press.last_sample > pdMS_TO_TICKS(TWATCH_APPROVAL_SAMPLE_MS);
+        if (stale || (pressed && !inside)) {
+            touch_press.is_done = true;
+            twfluid_cancel_press();
+        }
+        if (!touch_press.is_done && pressed) {
+            const int dx = (int)x - touch_press.x, dy = (int)y - touch_press.y;
+            if (abs(dy) > 15 && abs(dy) >= abs(dx)) {
+                touch_press.is_done = true;
+                twfluid_cancel_press();
+            } else {
+                const int old_pos = twfluid.pos;
+                twatch_fluid_drag(&twfluid, x, y, ms, pitch);
+                if (old_pos != twfluid.pos) { twfluid_dirty = true; }
+            }
+            touch_press.last_x = x;
+            touch_press.last_y = y;
+            touch_press.last_sample = now;
+        }
+        if (!pressed) {
+            if (!touch_press.is_done && twfluid.dragging && pitch > 0) {
+                // Use the last real down sample; release coordinates may be zero.
+                const bool open = twatch_fluid_release(&twfluid, touch_press.last_x, ms,
+                    (a->x1 + a->x2)/2, pitch);
+                if (open && !idletimer_register_activity(true)) {
+                    twfluid_open_pending = true;
+                }
+                twatch_fluid_normalize(&twfluid);
+                twfluid_dirty = true;
+            }
+            touch_press = (touch_press_t){ 0 };
+        }
+    }
+    return true; // never emit a generic select or a critical-button event
+}
+#endif
+
 static void twatch_set_countdown(unsigned seconds)
 {
     if (twatch_hold_seconds != seconds) {
@@ -3149,6 +3280,9 @@ void gui_touch_cancel(void)
 {
     twatch_touch_blocked = true;
     if (gui_mutex && xSemaphoreTake(gui_mutex, pdMS_TO_TICKS(40)) == pdTRUE) {
+#ifdef TWATCH_FLUID_ENABLED
+        twfluid_cancel_press();
+#endif
         twatch_set_countdown(0);
         touch_press = (touch_press_t){ 0 };
         xSemaphoreGive(gui_mutex);
@@ -3168,6 +3302,22 @@ static void twatch_post_touch_button(gui_view_node_t* node, bool held)
     const struct view_node_button_data* data = node_get_button_data(node);
     if (data->click_event_id == GUI_BUTTON_EVENT_NONE || (data->is_critical && !held)) {
         return;
+    }
+    // The secret PIN layout has exactly four local controls. A second tap
+    // cannot queue another digit until the main task updates and renders it.
+    if (current_activity->twatch_pin_mode) {
+        const int32_t event = data->click_event_id;
+        if (!current_activity->twatch_pin_armed || held
+            || (event != BTN_TWATCH_PIN_MINUS && event != BTN_TWATCH_PIN_PLUS
+                && event != BTN_TWATCH_PIN_BACK && event != BTN_TWATCH_PIN_NEXT)) {
+            return;
+        }
+        current_activity->twatch_pin_armed = false;
+        if (esp_event_post(GUI_BUTTON_EVENT, event, &data->args, sizeof(void*), 0) != ESP_OK) {
+            // No event was delivered. Re-arm after the next GUI frame.
+            current_activity->twatch_pin_arm_pending = true;
+        }
+        return; // never emit a generic front-click
     }
     // Fail closed on a full event queue.
     if (data->is_critical || gui_click_event == GUI_FRONT_CLICK_EVENT) {
@@ -3195,6 +3345,9 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
         twatch_touch_blocked = true;
     }
     if (twatch_touch_blocked) {
+#ifdef TWATCH_FLUID_ENABLED
+        twfluid_cancel_press();
+#endif
         twatch_set_countdown(0);
         touch_press = (touch_press_t){ 0 };
         if (!is_pressed) {
@@ -3202,6 +3355,11 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
         }
         goto done;
     }
+#ifdef TWATCH_FLUID_ENABLED
+    if (twfluid_touch(hit_x, y, is_pressed, now)) {
+        goto done;
+    }
+#endif
     if (current_activity && current_activity->twatch_stealth) {
         // On the disguised clock a tap is wake-only, no GUI events or hold.
         if (is_pressed && !touch_press.is_pressed) {
@@ -3216,7 +3374,10 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
         touch_press = (touch_press_t){ .activity = current_activity, .generation = twatch_activity_generation,
             .start = now, .last_sample = now, .x = hit_x, .y = y,
             .last_x = hit_x, .last_y = y, .is_pressed = true, .is_done = woke };
-        if (!woke) {
+        if (current_activity && current_activity->twatch_pin_mode && !current_activity->twatch_pin_armed) {
+            touch_press.is_done = true; // a touch started before the new digit was rendered
+        }
+        if (!touch_press.is_done) {
             touch_press.node = find_node_at_point(current_activity, hit_x, y);
             if (touch_press.node || (current_activity && current_activity->touch_nav_area
                     && is_point_in_node(current_activity->touch_nav_area, hit_x, y))
@@ -3250,6 +3411,11 @@ void gui_touch_update(const uint16_t x, const uint16_t y, const bool is_pressed)
 
     if (touch_press.generation != twatch_activity_generation || touch_press.activity != current_activity) {
         touch_press.node = NULL;
+        touch_press.is_done = true;
+    }
+    if (current_activity && current_activity->twatch_pin_mode
+        && now - touch_press.last_sample > pdMS_TO_TICKS(TWATCH_APPROVAL_SAMPLE_MS)) {
+        // A missing/stale touchscreen sample cannot commit a PIN digit.
         touch_press.is_done = true;
     }
     if (is_pressed && (hit_x > touch_press.x + GUI_TOUCH_DELTA || hit_x + GUI_TOUCH_DELTA < touch_press.x

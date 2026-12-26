@@ -16,6 +16,7 @@
 #include <freertos/task.h>
 
 #include <stdlib.h>
+#include <stdio.h>
 
 // Interface names shared by the version-info RPC and UI screens
 static const char* get_interface_name_impl(const jade_msg_source_t source, const bool for_ui)

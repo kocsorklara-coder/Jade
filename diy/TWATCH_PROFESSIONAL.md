@@ -1,10 +1,10 @@
-# LilyGO T-Watch S3 — DIY Professional V5 Eco
+# LilyGO T-Watch S3 — DIY Professional V10 (integrated source)
 
 Experimental community firmware based on the T-Watch S3 battery/touch/haptics branch
 (`9c31b5467414083e284c7b222f2f4dd1adaf6263`) and Advanced Power v1.
 Not official Blockstream firmware; not an independent security audit.
 
-**V5 Eco is the integrated source release.** It contains the cumulative
+**V10 is the integrated source release (V5 Eco baseline plus V6–V10).** It contains the cumulative
 Advanced Power, Professional v1, HOME, v2, v3 Stealth, v4 Classic and v5 Eco
 changes. The latest design is the original Jade carousel with direct touch
 swipes, a physical crown for HOME/watch mode, and an orange clock face with
@@ -17,6 +17,31 @@ installation and physical operation of V5 Eco on a T-Watch S3. Extracted
 host tests passed; this is not comprehensive device or security validation.
 Battery runtime is not measured. The published source also includes the
 T-Watch-only esp_psram component requirement for the reported build fix.
+
+## V10 consolidated changes (26 December 2026)
+
+- V6: [Fluid carousel and Smart Time](TWATCH_V6_FLUID_SMART_TIME.md).
+- V7: [Secure PIN, trusted pairing, Jade Green theme](TWATCH_V7_PIN_BLE_THEME.md).
+- V8/V9: BLE stable identity and authenticated transport, indication acknowledgement,
+  RPC buffer accounting, and optional auth time compatibility. Time hints that
+  require local review cannot silently change the clock.
+- V9G: exact GDK RPC login allowlist, without extending it to file signing.
+- V10: PMU temperature and system voltage mix-ins to the existing RNG; these
+  are supplemental observable inputs, not credited as independent entropy.
+
+The consolidated source is reconstructed from the project owner's local patch
+and additional files against the verified V5 branch commit
+`dd6a0df14fe799eb2367bed1b9a373f00b49d551`. Existing clock font contents are
+preserved. The local signing-key path change is deliberately excluded.
+No device-specific configuration, signing key, binary or fuse change is included.
+
+Host checks: V6 graphics/time, V7 PIN/touch/legacy approvals/BLE policy, and
+V10 GDK allowlist/transport buffer logic passed. The V6 harness was updated to
+exercise the revised optional-auth time function; the V10 tests use a mock
+parser for the buffer loop, not an actual CBOR or BLE integration test.
+This consolidation has not been fully compiled under ESP-IDF or validated on
+physical hardware; it is not an independent security audit. Use a disposable
+wallet for full signed build and target testing before real funds.
 
 ## Features
 - Direct-touch brightness page: five PWM levels or battery/USB-aware Auto, live
@@ -39,7 +64,7 @@ T-Watch-only esp_psram component requirement for the reported build fix.
   switch or failed event dispatch cancels the authorization. OTA and other
   marked critical actions use the same direct hold because the power crown
   is not a trusted GUI confirmation button. This is not a claim about all
-  unmarked actions. GDK login challenges require explicit message confirmation.
+  unmarked actions. Only the exact RPC GDK login challenge (32 bytes, specified prefix and derivation path m/1195487518) may bypass message confirmation; file signing and all other messages retain confirmation.
 - Multisig Center: actual stored script variant, threshold, sorted/ordered
   policy, existing signer order, and fingerprint-match indicator. A fingerprint
   match is a review aid, **not** proof of key identity.
@@ -77,7 +102,7 @@ T-Watch-only esp_psram component requirement for the reported build fix.
   and BLE functionality remain. No LoRa, microphone or Wi-Fi feature added.
   No audio driver or motion sensor feature configuration is introduced.
 
-## Build and update (integrated V5 Eco)
+## Build and update (integrated V10)
 
 Use ESP-IDF 5.5.5. For a fresh source checkout:
 
