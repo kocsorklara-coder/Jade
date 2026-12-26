@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include "storage.h"
+#include "twatch_time_policy.h"
 
 #define AXP2101_ADDR 0x34
 static i2c_master_dev_handle_t axp2101 = NULL;
@@ -392,8 +393,6 @@ void twatch_haptic_confirm(void) { twatch_haptic_play(10, 11); } // accepted hel
 void twatch_haptic_warning(void) { twatch_haptic_play(50, 51); }
 
 // RTC and sensor share the PMU bus. No extra I2C controller/interrupt or radio.
-#define TWATCH_RTC_MIN_EPOCH UINT32_C(1577836800) // 2020-01-01 UTC
-#define TWATCH_RTC_MAX_EPOCH UINT32_C(4102444799) // 2099-12-31 23:59:59 UTC
 static i2c_master_dev_handle_t twatch_rtc;
 static i2c_master_dev_handle_t twatch_motion;
 
@@ -479,37 +478,53 @@ bool twatch_rtc_sync_epoch(uint64_t epoch)
     }
     const time_t value = (time_t)epoch;
     struct tm utc;
-    if (!gmtime_r(&value, &utc) || xSemaphoreTake(i2c_mutex, pdMS_TO_TICKS(40)) != pdTRUE) {
+    if (value < 0 || (uint64_t)value != epoch || !gmtime_r(&value, &utc)
+        || !i2c_mutex || xSemaphoreTake(i2c_mutex, pdMS_TO_TICKS(40)) != pdTRUE) {
         return false;
     }
+    const uint8_t stop[] = { 0x00, 0x20 }; // stop before changing the calendar
     const uint8_t start[] = { 0x00, 0x00 }; // normal operation, STOP cleared
     const uint8_t calendar[] = { 0x02, twatch_bcd_encode(utc.tm_sec), twatch_bcd_encode(utc.tm_min),
         twatch_bcd_encode(utc.tm_hour), twatch_bcd_encode(utc.tm_mday), (uint8_t)utc.tm_wday,
         twatch_bcd_encode(utc.tm_mon + 1), twatch_bcd_encode(utc.tm_year - 100) };
-    const bool wrote = i2c_master_transmit(twatch_rtc, calendar, sizeof(calendar), 40) == ESP_OK
+    const bool wrote = i2c_master_transmit(twatch_rtc, stop, sizeof(stop), 40) == ESP_OK
+        && i2c_master_transmit(twatch_rtc, calendar, sizeof(calendar), 40) == ESP_OK
         && i2c_master_transmit(twatch_rtc, start, sizeof(start), 40) == ESP_OK;
     xSemaphoreGive(i2c_mutex);
     uint32_t readback = 0;
-    const uint32_t previous = storage_get_twatch_rtc_sync();
-    if (!wrote || !twatch_rtc_read_epoch(&readback) || readback < epoch || readback - epoch > 2) {
-        if (previous) {
-            (void)storage_set_twatch_rtc_sync(0);
+    if (wrote && twatch_rtc_read_epoch(&readback) && readback >= epoch && readback - epoch <= 2
+        && storage_set_twatch_rtc_sync((uint32_t)epoch)) {
+        // Only bootstrap or locally confirmed setting writes the RTC and NVS.
+        return true;
+    }
+    // Preserve the last verified lower bound. If a partial write or failed
+    // checkpoint left a plausible calendar, invalidate it by stopping the RTC
+    // when the bus still responds. Never resume a partly written calendar.
+    if (xSemaphoreTake(i2c_mutex, pdMS_TO_TICKS(40)) == pdTRUE) {
+        const esp_err_t stopped = i2c_master_transmit(twatch_rtc, stop, sizeof(stop), 40);
+        xSemaphoreGive(i2c_mutex);
+        if (stopped != ESP_OK) {
+            JADE_LOGW("T-Watch RTC: unable to invalidate failed calendar write");
         }
-        return false;
     }
-    // A real host sync is required on a new install. Limit NVS writes to one per day
-    // except first sync or explicitly corrected time.
-    if (!previous || epoch < previous || epoch - previous >= 86400) {
-        return storage_set_twatch_rtc_sync((uint32_t)epoch);
-    }
-    return true;
+    return false;
+}
+
+bool twatch_time_apply(uint64_t epoch, bool set_rtc)
+{
+    if (!twatch_time_valid(epoch)) { return false; }
+    const time_t value = (time_t)epoch;
+    if (value < 0 || (uint64_t)value != epoch) { return false; }
+    if (set_rtc && !twatch_rtc_sync_epoch(epoch)) { return false; }
+    const struct timeval tv = { .tv_sec = value, .tv_usec = 0 };
+    return settimeofday(&tv, NULL) == 0;
 }
 
 bool twatch_rtc_restore(void)
 {
     const uint32_t last_sync = storage_get_twatch_rtc_sync();
     uint32_t epoch;
-    if (last_sync < TWATCH_RTC_MIN_EPOCH || !twatch_rtc_read_epoch(&epoch) || epoch < last_sync) {
+    if (!twatch_time_valid(last_sync) || !twatch_rtc_read_epoch(&epoch) || epoch < last_sync) {
         return false;
     }
     const time_t now = time(NULL);
@@ -763,7 +778,34 @@ uint16_t power_get_vusb(void)
 
 uint16_t power_get_iusb(void) { return 0; }
 
-uint16_t power_get_temp(void) { return 0; }
+// Keep raw ADC resolution for supplemental entropy, without changing ADC configuration.
+uint16_t twatch_entropy_pmu_temp_raw(void)
+{
+    uint8_t control = 0, data[2] = { 0 };
+    if (!axp2101_read_telemetry(AXP2101_REG_ADC_CTRL, &control, 1) || !(control & (1U << 4))
+        || !axp2101_read_telemetry(AXP2101_REG_DIE_TEMP, data, sizeof(data))) {
+        return 0;
+    }
+    const uint16_t raw = ((uint16_t)(data[0] & 0x3F) << 8) | data[1];
+    const int deci_c = 220 + (7274 - (int)raw) / 2;
+    return deci_c >= -400 && deci_c <= 1250 ? raw : 0;
+}
+
+uint16_t twatch_entropy_system_mv(void)
+{
+    return twatch_read_supply_mv(AXP2101_REG_SYS_VOLTAGE, 2500, 5500);
+}
+
+uint16_t power_get_temp(void)
+{
+    const uint16_t raw = twatch_entropy_pmu_temp_raw();
+    if (!raw) {
+        return 0;
+    }
+    const int deci_c = 220 + (7274 - (int)raw) / 2;
+    // Legacy unsigned Celsius interface cannot represent negative temperatures.
+    return deci_c > 0 ? (uint16_t)(deci_c / 10) : 0;
+}
 
 bool usb_is_powered(void)
 {
