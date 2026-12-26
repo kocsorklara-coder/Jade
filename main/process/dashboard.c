@@ -223,7 +223,7 @@ bool select_registered_wallet(const char multisig_names[][NVS_KEY_NAME_MAX_SIZE]
     bool* is_multisig);
 gui_activity_t* make_view_delete_wallet_activity(const char* wallet_name, bool allow_export);
 bool show_multisig_activity(const char* multisig_name, bool is_sorted, uint32_t threshold, size_t num_signers,
-    const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
+    script_variant_t variant, const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
     const uint8_t* wallet_fingerprint, size_t wallet_fingerprint_len, bool initial_confirmation, bool overwriting,
     bool is_valid);
 bool show_descriptor_activity(const char* descriptor_name, const descriptor_data_t* descriptor,
@@ -1188,7 +1188,7 @@ static void handle_registered_wallets(void)
                     const bool initial_confirmation = false;
                     const bool overwriting = false;
                     if (!show_multisig_activity(wallet_name, multisig_data.sorted, multisig_data.threshold,
-                            multisig_data.num_xpubs, signer_details, num_signer_details, master_blinding_key_hex,
+                            multisig_data.num_xpubs, is_valid ? multisig_data.variant : GREEN, signer_details, num_signer_details, master_blinding_key_hex,
                             fingerprint, sizeof(fingerprint), initial_confirmation, overwriting, is_valid)) {
                         // Delete record ?
                         done = offer_delete_registered_wallet(wallet_name, is_multisig);
