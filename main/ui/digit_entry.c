@@ -3,6 +3,10 @@
 #include "../jade_assert.h"
 #include "../random.h"
 #include "../ui.h"
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+#include "../idletimer.h"
+#include "../utils/event.h"
+#endif
 
 #define CHAR_BACKSPACE '|'
 #define CHAR_ENTER '~'
@@ -65,6 +69,13 @@ static bool digit_entry_digit_allowed(const digit_entry_t* digit_entry, const ui
     return get_candidate_entry_value(digit_entry, value) <= digit_entry->max_value;
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+static bool twatch_secret_pin(const digit_entry_t* digit_entry)
+{
+    return digit_entry->entry_type == DIGIT_ENTRY_PIN && !digit_entry->digits_shown;
+}
+#endif
+
 static bool digit_entry_value_allowed(const digit_entry_t* digit_entry, const uint8_t value)
 {
     JADE_ASSERT(digit_entry && value < NUM_ENTRY_CHARS);
@@ -73,6 +84,11 @@ static bool digit_entry_value_allowed(const digit_entry_t* digit_entry, const ui
         return digit_entry_digit_allowed(digit_entry, value);
     }
     if (ENTRY_CHARS[value] == CHAR_BACKSPACE) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (twatch_secret_pin(digit_entry)) {
+            return false; // explicit Back/Cancel button; selector cycles 0..9
+        }
+#endif
         return true;
     }
     if (digit_entry_allows_enter(digit_entry)) {
@@ -143,9 +159,94 @@ static void reinitialise_current_entry_digit(digit_entry_t* digit_entry)
     normalise_current_digit_entry_value(digit_entry);
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+static void twatch_pin_update(digit_entry_t* entry)
+{
+    char progress[DIGIT_ENTRY_SIZE * 2] = {0};
+    unsigned count = 0;
+    for (unsigned i = 0; i < DIGIT_ENTRY_SIZE; ++i) {
+        const bool set = entry->digit_status[i] == SET;
+        progress[i * 2] = set ? '*' : '_'; // never read any stored PIN digits
+        if (i + 1 < DIGIT_ENTRY_SIZE) { progress[i * 2 + 1] = ' '; }
+        count += set;
+    }
+    const char value[] = { count == DIGIT_ENTRY_SIZE ? '-' : (char)('0' + entry->current_selected_value), '\0' };
+    JADE_ASSERT(entry->current_selected_value < NUM_ENTRY_DIGITS);
+    gui_update_text(entry->twatch_pin_progress, progress);
+    gui_update_text(entry->twatch_pin_value, value);
+    gui_update_text(entry->twatch_pin_back_label, count ? "Back" : "Cancel");
+    gui_update_text(entry->twatch_pin_next_label, count >= DIGIT_ENTRY_SIZE - 1 ? "Done" : "Next");
+}
+
+// Fixed touchscreen controls and 56px digit. No new PIN storage: accepted
+// digits are never copied into the progress label.
+static gui_view_node_t* twatch_pin_text(gui_view_node_t* parent, const char* value, color_t ink, uint32_t font)
+{
+    gui_view_node_t* text;
+    gui_make_text_font(&text, value, ink, font);
+    gui_set_align(text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    if (parent) { gui_set_parent(text, parent); }
+    return text;
+}
+
+static void twatch_make_pin_activity(digit_entry_t* entry, gui_view_node_t* parent, const char* message)
+{
+    JADE_ASSERT(get_digit_entry_size(entry) == DIGIT_ENTRY_SIZE);
+    gui_view_node_t *layout, *row, *value_fill;
+    gui_make_vsplit(&layout, GUI_SPLIT_RELATIVE, 4, 14, 14, 44, 28);
+    gui_set_parent(layout, parent);
+    gui_view_node_t* fill;
+    gui_make_fill(&fill, TFT_BLACK, FILL_PLAIN, layout);
+    entry->twatch_pin_progress = twatch_pin_text(fill, "", TFT_WHITE, GUI_DEFAULT_FONT);
+    (void)twatch_pin_text(layout, message ? message : "Select digit, then Next", TFT_LIGHTGREY, GUI_TITLE_FONT);
+
+    gui_make_hsplit(&row, GUI_SPLIT_RELATIVE, 3, 25, 50, 25);
+    gui_set_margins(row, GUI_MARGIN_ALL_DIFFERENT, 2, 6, 2, 6);
+    gui_set_parent(row, layout);
+    btn_data_t minus = { .txt = "-", .font = DEJAVU24_FONT, .ev_id = BTN_TWATCH_PIN_MINUS };
+    btn_data_t plus = { .txt = "+", .font = DEJAVU24_FONT, .ev_id = BTN_TWATCH_PIN_PLUS };
+    add_button(row, &minus);
+    gui_make_fill(&value_fill, gui_get_highlight_color(), FILL_PLAIN, row);
+    gui_set_margins(value_fill, GUI_MARGIN_ALL_DIFFERENT, 2, 4, 2, 4);
+    entry->twatch_pin_value = twatch_pin_text(value_fill, "", TFT_WHITE, TWATCH_CLOCK_FONT);
+    add_button(row, &plus);
+    gui_set_borders(minus.btn, GUI_BLOCKSTREAM_BUTTONBORDER_GREY, 2, GUI_BORDER_ALL);
+    gui_set_borders(plus.btn, GUI_BLOCKSTREAM_BUTTONBORDER_GREY, 2, GUI_BORDER_ALL);
+
+    gui_make_hsplit(&row, GUI_SPLIT_RELATIVE, 2, 38, 62);
+    gui_set_margins(row, GUI_MARGIN_ALL_DIFFERENT, 4, 6, 4, 6);
+    gui_set_parent(row, layout);
+    entry->twatch_pin_back_label = twatch_pin_text(NULL, "Cancel", TFT_WHITE, GUI_DEFAULT_FONT);
+    entry->twatch_pin_next_label = twatch_pin_text(NULL, "Next", TFT_WHITE, DEJAVU24_FONT);
+    btn_data_t back = { .content = entry->twatch_pin_back_label, .ev_id = BTN_TWATCH_PIN_BACK };
+    btn_data_t next = { .content = entry->twatch_pin_next_label, .ev_id = BTN_TWATCH_PIN_NEXT };
+    add_button(row, &back);
+    add_button(row, &next);
+    gui_set_borders(back.btn, GUI_BLOCKSTREAM_BUTTONBORDER_GREY, 2, GUI_BORDER_ALL);
+    gui_set_borders(next.btn, gui_get_highlight_color(), 2, GUI_BORDER_ALL);
+    gui_set_activity_initial_selection(next.btn);
+
+    entry->selected_digit = 0;
+    entry->twatch_pin_wait = NULL;
+    for (size_t i = 0; i < DIGIT_ENTRY_SIZE; ++i) {
+        entry->digit[i] = 0xFF;
+        entry->digit_status[i] = i == 0 ? SELECTED : EMPTY;
+    }
+    reinitialise_current_entry_digit(entry);
+    twatch_pin_update(entry);
+    gui_twatch_pin_enable(entry->activity);
+}
+#endif
+
 static void update_digit_node(digit_entry_t* digit_entry, uint8_t i)
 {
     JADE_ASSERT(digit_entry && i < get_digit_entry_size(digit_entry));
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (twatch_secret_pin(digit_entry)) {
+        twatch_pin_update(digit_entry);
+        return;
+    }
+#endif
 
     char strdigit[] = { '\0', '\0' };
     switch (digit_entry->digit_status[i]) {
@@ -183,6 +284,12 @@ void make_digit_entry_activity(digit_entry_t* digit_entry, const char* title, co
 
     digit_entry->activity = gui_make_activity();
     gui_view_node_t* parent = add_title_bar(digit_entry->activity, title, NULL, 0, &digit_entry->title);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (twatch_secret_pin(digit_entry)) {
+        twatch_make_pin_activity(digit_entry, parent, message);
+        return;
+    }
+#endif
     gui_view_node_t* node;
 
     gui_view_node_t* vsplit;
@@ -261,11 +368,22 @@ static bool next_selected_digit(digit_entry_t* digit_entry)
 
     // set the status and update the ui
     digit_entry->digit_status[digit_entry->selected_digit] = SET;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (!twatch_secret_pin(digit_entry)) {
+        update_digit_node(digit_entry, digit_entry->selected_digit);
+    }
+#else
     update_digit_node(digit_entry, digit_entry->selected_digit);
+#endif
     ++digit_entry->selected_digit;
 
     // reached the last digit - cannot select next, return false
     if (digit_entry->selected_digit >= entry_size) {
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (twatch_secret_pin(digit_entry)) {
+            twatch_pin_update(digit_entry); // masked progress, no final digit left visible
+        }
+#endif
         return false;
     }
 
@@ -289,9 +407,20 @@ static bool prev_selected_digit(digit_entry_t* digit_entry)
 
     // set the status and update the ui
     digit_entry->digit_status[digit_entry->selected_digit] = EMPTY;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (!twatch_secret_pin(digit_entry)) {
+        update_digit_node(digit_entry, digit_entry->selected_digit);
+    }
+#else
     update_digit_node(digit_entry, digit_entry->selected_digit);
+#endif
 
     --digit_entry->selected_digit;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (twatch_secret_pin(digit_entry)) {
+        digit_entry->digit[digit_entry->selected_digit] = 0xFF;
+    }
+#endif
     reinitialise_current_entry_digit(digit_entry);
 
     // set the status and update the ui
@@ -301,11 +430,57 @@ static bool prev_selected_digit(digit_entry_t* digit_entry)
     return true;
 }
 
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+static bool twatch_run_pin_loop(digit_entry_t* entry)
+{
+    // One persistent registration for all six digits and the confirmation
+    // pass. No stale generic GUI click or home request can complete a PIN.
+    if (!entry->twatch_pin_wait) {
+        entry->twatch_pin_wait = gui_activity_make_wait_event_data(entry->activity);
+        JADE_ASSERT(entry->twatch_pin_wait);
+        gui_activity_register_event(entry->activity, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID,
+            sync_wait_event_handler, entry->twatch_pin_wait);
+    }
+    (void)idletimer_register_activity(true);
+    while (true) {
+        gui_twatch_pin_arm(entry->activity);
+        int32_t event = BTN_EVENT_TIMEOUT;
+        if (sync_wait_event(entry->twatch_pin_wait, NULL, &event, NULL, 0) != ESP_OK) {
+            return false;
+        }
+        switch (event) {
+        case BTN_TWATCH_PIN_MINUS:
+            step_current_digit_entry_value(entry, -1);
+            update_digit_node(entry, entry->selected_digit);
+            break;
+        case BTN_TWATCH_PIN_PLUS:
+            step_current_digit_entry_value(entry, 1);
+            update_digit_node(entry, entry->selected_digit);
+            break;
+        case BTN_TWATCH_PIN_BACK:
+            if (!prev_selected_digit(entry)) { return false; }
+            break;
+        case BTN_TWATCH_PIN_NEXT:
+            if (!next_selected_digit(entry)) { return true; }
+            break;
+        default:
+            // No other event source/ID advances the PIN.
+            break;
+        }
+    }
+}
+#endif
+
 // Returns true if number entry completes and digit_entry->digit is valid,
 // and false if number entry abandoned and digit_entry->digit is not to be used.
 bool run_digit_entry_loop(digit_entry_t* digit_entry)
 {
     JADE_ASSERT(digit_entry && digit_entry->activity);
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (twatch_secret_pin(digit_entry)) {
+        return twatch_run_pin_loop(digit_entry);
+    }
+#endif
 
     int32_t ev_id;
     while (true) {
@@ -371,8 +546,18 @@ void reset_digit_entry(digit_entry_t* digit_entry, const char* title)
     for (size_t i = 0; i < get_digit_entry_size(digit_entry); ++i) {
         digit_entry->digit[i] = 0xFF;
         digit_entry->digit_status[i] = i == 0 ? SELECTED : EMPTY;
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+        if (twatch_secret_pin(digit_entry)) {
+            continue;
+        }
+#endif
         update_digit_node(digit_entry, i);
     }
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (twatch_secret_pin(digit_entry)) {
+        twatch_pin_update(digit_entry);
+    }
+#endif
 
     // Update title if passed
     if (title) {
