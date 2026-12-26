@@ -6,6 +6,10 @@
 #include "../keychain.h"
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
 #include "../power.h"
+#include "../storage.h"
+#include "../twatch_time_policy.h"
+#include <time.h>
+#include <stdio.h>
 #endif
 #include "../multisig.h"
 #include "../rsa.h"
@@ -83,8 +87,11 @@ bool check_extended_data_fields(CborValue* params, const char* expected_origid, 
 }
 
 // Extract 'epoch' field from message and use to set internal clock
-int params_set_epoch_time(CborValue* params, const char** errmsg)
+static int params_set_epoch_time_impl(CborValue* params, const char** errmsg, bool optional_auth_sync)
 {
+#ifndef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    (void)optional_auth_sync;
+#endif
     JADE_ASSERT(params);
     JADE_INIT_OUT_PPTR(errmsg);
 
@@ -94,6 +101,31 @@ int params_set_epoch_time(CborValue* params, const char** errmsg)
         return CBOR_RPC_BAD_PARAMETERS;
     }
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    // Check the full unsigned CBOR value before narrowing it to time_t.
+    if (!twatch_time_valid(epoch)) {
+        *errmsg = "Epoch outside supported range (2020-2099)";
+        return CBOR_RPC_BAD_PARAMETERS;
+    }
+    uint32_t rtc = 0;
+    (void)twatch_rtc_read_epoch(&rtc);
+    const time_t now = time(NULL);
+    const twatch_time_decision_t decision = twatch_time_policy(epoch, now < 0 ? 0 : (uint64_t)now,
+        rtc, storage_get_twatch_rtc_sync());
+    // Authentication does not authorize a clock correction. Keep the existing
+    // clock unchanged when an optional, well-formed time hint needs local review.
+    if (decision == TWATCH_TIME_REVIEW && optional_auth_sync) {
+        return 0;
+    }
+    if (decision == TWATCH_TIME_REVIEW || decision == TWATCH_TIME_REJECT_RANGE) {
+        *errmsg = "Time differs: review Watch Settings / Time & RTC";
+        return CBOR_RPC_BAD_PARAMETERS;
+    }
+    if (!twatch_time_apply(epoch, decision == TWATCH_TIME_INITIAL)) {
+        *errmsg = "Time or RTC update failed";
+        return CBOR_RPC_INTERNAL_ERROR;
+    }
+#else
     // Set the epoch time
     const struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
     const int res = settimeofday(&tv, NULL);
@@ -103,13 +135,19 @@ int params_set_epoch_time(CborValue* params, const char** errmsg)
         return CBOR_RPC_INTERNAL_ERROR;
     }
 
-#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
-    // The existing set_epoch/auth_user path is the sole RTC synchronization source.
-    // An optional RTC failure never changes the original RPC result.
-    (void)twatch_rtc_sync_epoch(epoch);
-#endif
+#endif // CONFIG_BOARD_TYPE_TTGO_TWATCHS3
     // Return no-error
     return 0;
+}
+
+int params_set_epoch_time(CborValue* params, const char** errmsg)
+{
+    return params_set_epoch_time_impl(params, errmsg, false);
+}
+
+int params_set_optional_auth_epoch_time(CborValue* params, const char** errmsg)
+{
+    return params_set_epoch_time_impl(params, errmsg, true);
 }
 
 // Identity, curve and index are always needed by the 'identity' functions.

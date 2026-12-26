@@ -12,6 +12,7 @@
 
 #include <sodium/utils.h>
 #include <strings.h>
+#include <stdio.h>
 
 #include "process_utils.h"
 
@@ -439,7 +440,7 @@ void auth_user_process(void* process_ptr)
     // Can optionally include epoch time to set internal clock
     if (rpc_has_field_data("epoch", &params)) {
         const char* errmsg = NULL;
-        const int errcode = params_set_epoch_time(&params, &errmsg);
+        const int errcode = params_set_optional_auth_epoch_time(&params, &errmsg);
         if (errcode) {
             jade_process_reject_message(process, errcode, errmsg);
             goto cleanup;

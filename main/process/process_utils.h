@@ -126,6 +126,7 @@ bool check_extended_data_fields(CborValue* params, const char* expected_origid, 
 
 // Common parameter extraction/handling
 int params_set_epoch_time(CborValue* params, const char** errmsg);
+int params_set_optional_auth_epoch_time(CborValue* params, const char** errmsg);
 
 WARN_UNUSED_RESULT bool params_identity_curve_index(CborValue* params, const char** identity, size_t* identity_len,
     const char** curve, size_t* curve_len, size_t* index, const char** errmsg);

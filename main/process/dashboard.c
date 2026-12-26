@@ -39,6 +39,7 @@
 #include <esp_heap_caps.h>
 #include <esp_chip_info.h>
 #include <esp_psram.h>
+#include "../twatch_time_policy.h"
 #endif
 #ifdef CONFIG_HEAP_TRACING
 #include <esp_heap_trace.h>
@@ -97,7 +98,9 @@ typedef struct {
 } home_menu_item_t;
 
 // Menus for the HOME_SCREEN_TYPE_XXX values above
-#if defined(CONFIG_HAS_CAMERA) || defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
+#ifdef TWATCH_FLUID_ENABLED
+#define NUM_HOME_SCREEN_MENU_ENTRIES 4
+#elif defined(CONFIG_HAS_CAMERA) || defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3)
 #define NUM_HOME_SCREEN_MENU_ENTRIES 3
 #else
 #define NUM_HOME_SCREEN_MENU_ENTRIES 2
@@ -110,6 +113,9 @@ static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_H
         { .symbol = "2", .text = "Scan SeedQR", .btn_id = BTN_SCAN_SEEDQR },
 #endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#ifdef TWATCH_FLUID_ENABLED
+        , { .symbol = "M", .text = "Security", .btn_id = BTN_TWATCH_INFO_SECURITY }
+#endif
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
         , { .symbol = "M", .text = "Watch Mode", .btn_id = BTN_TWATCH_WATCH }
 #endif
@@ -121,6 +127,9 @@ static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_H
         { .symbol = "2", .text = "QR Mode", .btn_id = BTN_QR_MODE },
 #endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#ifdef TWATCH_FLUID_ENABLED
+        , { .symbol = "M", .text = "Security", .btn_id = BTN_TWATCH_INFO_SECURITY }
+#endif
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
         , { .symbol = "M", .text = "Watch Mode", .btn_id = BTN_TWATCH_WATCH }
 #endif
@@ -132,6 +141,9 @@ static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_H
         { .symbol = "2", .text = "Scan QR", .btn_id = BTN_SCAN_QR },
 #endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS }
+#ifdef TWATCH_FLUID_ENABLED
+        , { .symbol = "M", .text = "Security", .btn_id = BTN_TWATCH_INFO_SECURITY }
+#endif
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
         , { .symbol = "M", .text = "Lock & Watch", .btn_id = BTN_TWATCH_LOCK_WATCH }
 #endif
@@ -381,6 +393,7 @@ static void update_home_screen(gui_view_node_t* status_light, gui_view_node_t* s
     }
 }
 
+#ifndef TWATCH_FLUID_ENABLED
 static const home_menu_item_t* get_selected_home_screen_menu_item(const home_menu_item_t** next_item)
 {
     // next_item is optional
@@ -408,12 +421,22 @@ static void update_home_screen_menu_entry(home_menu_entry_t* entry, const home_m
     gui_update_text(entry->text, item->text);
 }
 
+#endif
+
 static void update_home_screen_menu(void)
 {
+#ifdef TWATCH_FLUID_ENABLED
+    const char* labels[NUM_HOME_SCREEN_MENU_ENTRIES];
+    for (size_t i = 0; i < NUM_HOME_SCREEN_MENU_ENTRIES; ++i) {
+        labels[i] = home_menu_items[home_screen_type][i].text;
+    }
+    gui_twatch_fluid_set_labels(labels);
+#else
     const home_menu_item_t* next_item = NULL;
     const home_menu_item_t* selected_item = get_selected_home_screen_menu_item(&next_item);
     update_home_screen_menu_entry(&home_screen_selected_entry, selected_item);
     update_home_screen_menu_entry(&home_screen_next_entry, next_item);
+#endif
 }
 
 // Function to print a pin into a char buffer.
@@ -974,7 +997,11 @@ static void handle_legal(void)
 static void handle_ble_reset(void)
 {
     const char* question[] = { "Delete Bluetooth", "pairings for all", "bonded devices?" };
+#if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
+    if (!await_yesno_activity_critical(device_name, question, 3, false, NULL)) {
+#else
     if (!await_yesno_activity(device_name, question, 3, false, NULL)) {
+#endif
         return;
     }
 
@@ -2021,6 +2048,7 @@ static void handle_idle_timeout(void)
     }
 }
 
+#ifndef TWATCH_FLUID_ENABLED
 static void update_home_screen_item_highlight_color(gui_view_node_t* item)
 {
     JADE_ASSERT(item);
@@ -2028,6 +2056,8 @@ static void update_home_screen_item_highlight_color(gui_view_node_t* item)
     JADE_ASSERT(item->parent->kind == FILL);
     gui_set_color(item->parent, gui_get_highlight_color());
 }
+
+#endif
 
 static void handle_display_theme(void)
 {
@@ -2038,7 +2068,11 @@ static void handle_display_theme(void)
 #else
         "Jade Green",
 #endif
-        "Bitcoin Orange", "Liquid Blue", "Cypherpunk Black", "Open-Source Opal" };
+        "Bitcoin Orange", "Liquid Blue", "Cypherpunk Black", "Open-Source Opal"
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        , "Jade Green"
+#endif
+    };
     JADE_ASSERT(GUI_NUM_DISPLAY_THEMES < GUI_FLAGS_THEMES_MASK);
 
     const uint8_t initial_gui_flags = storage_get_gui_flags();
@@ -2091,8 +2125,10 @@ static void handle_display_theme(void)
         storage_set_gui_flags(new_gui_flags);
 
         // Also update top-level (long-lived) home screen with new colors
+#ifndef TWATCH_FLUID_ENABLED
         update_home_screen_item_highlight_color(home_screen_selected_entry.symbol);
         update_home_screen_item_highlight_color(home_screen_selected_entry.text);
+#endif
     }
 }
 
@@ -2594,6 +2630,143 @@ static gui_activity_t* create_settings_menu(const bool startup_menu)
 }
 
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+static void twatch_format_utc(uint64_t epoch, char* out, size_t size)
+{
+    const time_t t = (time_t)epoch;
+    struct tm utc;
+    if (twatch_time_valid(epoch) && t >= 0 && (uint64_t)t == epoch && gmtime_r(&t, &utc)) {
+        (void)strftime(out, size, "%Y-%m-%d %H:%M", &utc);
+    } else {
+        snprintf(out, size, "Not synchronized");
+    }
+}
+
+static void handle_twatch_manual_time(void)
+{
+    // Do not change clock state while decrypted wallet keys are loaded.
+    if (keychain_get()) {
+        await_message_2("Lock wallet first", "Then set UTC time");
+        return;
+    }
+    unsigned values[] = {2020, 1, 1, 0, 0};
+    const char* names[] = { "Year", "Month", "Day", "Hour", "Minute" };
+    time_t now = time(NULL);
+    if (now < 0 || !twatch_time_valid((uint64_t)now)) {
+        now = (time_t)storage_get_twatch_rtc_sync();
+    }
+    struct tm utc;
+    if (now >= 0 && twatch_time_valid((uint64_t)now) && gmtime_r(&now, &utc)) {
+        values[0] = utc.tm_year + 1900; values[1] = utc.tm_mon + 1;
+        values[2] = utc.tm_mday; values[3] = utc.tm_hour; values[4] = utc.tm_min;
+    }
+    unsigned field = 0;
+    gui_view_node_t *date = NULL, *adjust = NULL;
+    gui_make_text(&date, "", TFT_WHITE);
+    gui_make_text(&adjust, "", TFT_WHITE);
+    gui_set_align(date, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_align(adjust, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    btn_data_t hdr[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
+        { .txt = "OK", .font = GUI_DEFAULT_FONT, .ev_id = BTN_YES }
+    };
+    btn_data_t rows[] = {
+        { .content = date, .ev_id = BTN_TWATCH_TIME_FIELD },
+        { .content = adjust, .ev_id = BTN_TWATCH_TIME_FIELD },
+        { .txt = "- Decrease", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_TIME_MINUS },
+        { .txt = "+ Increase", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_TIME_PLUS }
+    };
+    gui_activity_t* const act = make_menu_activity("Set UTC Time", hdr, 2, rows, 4);
+    gui_twatch_scroll_labels(date);
+    gui_twatch_scroll_labels(adjust);
+    gui_twatch_home_enable(act);
+    while (true) {
+        char datebuf[32], fieldbuf[32];
+        snprintf(datebuf, sizeof(datebuf), "%04u-%02u-%02u %02u:%02u",
+            values[0], values[1], values[2], values[3], values[4]);
+        snprintf(fieldbuf, sizeof(fieldbuf), "%s: %u (tap)", names[field], values[field]);
+        gui_update_text(date, datebuf);
+        gui_update_text(adjust, fieldbuf);
+        gui_set_current_activity(act);
+        int32_t event = BTN_EVENT_TIMEOUT;
+        if (!gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)
+            || event == BTN_BACK || gui_twatch_home_pending()) {
+            return;
+        }
+        if (event == BTN_TWATCH_TIME_FIELD) {
+            field = (field + 1) % 5;
+        } else if (event == BTN_TWATCH_TIME_MINUS || event == BTN_TWATCH_TIME_PLUS) {
+            const unsigned min[] = {2020, 1, 1, 0, 0};
+            const unsigned max[] = {2099, 12, twatch_time_days(values[0], values[1]), 23, 59};
+            if (event == BTN_TWATCH_TIME_PLUS) {
+                values[field] = values[field] == max[field] ? min[field] : values[field] + 1;
+            } else {
+                values[field] = values[field] == min[field] ? max[field] : values[field] - 1;
+            }
+            const unsigned last_day = twatch_time_days(values[0], values[1]);
+            if (values[2] > last_day) { values[2] = last_day; }
+        } else if (event == BTN_YES) {
+            uint64_t epoch;
+            if (!twatch_time_calendar(values[0], values[1], values[2], values[3], values[4], &epoch)) {
+                await_error("Invalid UTC date");
+                return;
+            }
+            const char* lines[] = { datebuf, "UTC, seconds: 00", "Hold to set time" };
+            // No remote input or synthetic carousel click can satisfy this hold.
+            if (await_yesno_activity_critical("Confirm UTC", lines, 3, false, NULL)) {
+                if (keychain_get() || !twatch_time_apply(epoch, true)) {
+                    await_error("RTC update failed");
+                } else {
+                    await_message_2("Time synchronized", "UTC calendar verified");
+                }
+            }
+            return;
+        }
+    }
+}
+
+static void handle_twatch_smart_time(void)
+{
+    uint32_t rtc = 0;
+    const uint32_t marker = storage_get_twatch_rtc_sync();
+    const bool valid = twatch_rtc_read_epoch(&rtc) && twatch_time_valid(marker) && rtc >= marker;
+    const time_t now = time(NULL);
+    char current[32], anchor[32];
+    twatch_format_utc(now < 0 ? 0 : (uint64_t)now, current, sizeof(current));
+    twatch_format_utc(marker, anchor, sizeof(anchor));
+    gui_view_node_t *clock = NULL, *last = NULL;
+    gui_make_text(&clock, current, TFT_WHITE);
+    gui_make_text(&last, anchor, TFT_WHITE);
+    gui_set_align(clock, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_align(last, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    btn_data_t hdr[] = {
+        { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE }
+    };
+    btn_data_t rows[] = {
+        { .txt = valid ? "RTC: Calendar OK" : "RTC: Sync needed", .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
+        { .content = clock, .ev_id = GUI_BUTTON_EVENT_NONE },
+        { .txt = "Last RTC set (UTC)", .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
+        { .content = last, .ev_id = GUI_BUTTON_EVENT_NONE },
+        { .txt = "Set UTC manually", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_TIME_MANUAL }
+    };
+    gui_activity_t* const act = make_menu_activity("Time & RTC", hdr, 2, rows, 5);
+    gui_twatch_scroll_labels(clock);
+    gui_twatch_scroll_labels(last);
+    gui_twatch_home_enable(act);
+    gui_set_current_activity(act);
+    while (!gui_twatch_home_pending()) {
+        int32_t event = BTN_EVENT_TIMEOUT;
+        if (!gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &event, NULL, 0)
+            || event == BTN_BACK) {
+            return;
+        }
+        if (event == BTN_TWATCH_TIME_MANUAL) {
+            handle_twatch_manual_time();
+            return;
+        }
+    }
+}
+
 static void handle_twatch_watch_prefs(void)
 {
     const uint8_t initial = storage_get_twatch_prefs();
@@ -2615,9 +2788,10 @@ static void handle_twatch_watch_prefs(void)
         { .content = haptic, .ev_id = BTN_TWATCH_HAPTIC_LEVEL },
         { .content = zone, .ev_id = BTN_TWATCH_TIME_ZONE },
         { .content = boot, .ev_id = BTN_TWATCH_BOOT_VIEW },
-        { .content = display_policy, .ev_id = BTN_TWATCH_DISPLAY_POLICY }
+        { .content = display_policy, .ev_id = BTN_TWATCH_DISPLAY_POLICY },
+        { .txt = "Time & RTC", .font = GUI_DEFAULT_FONT, .ev_id = BTN_TWATCH_SMART_TIME }
     };
-    gui_activity_t* const act = make_menu_activity("Watch Settings", hdr, 2, rows, 4);
+    gui_activity_t* const act = make_menu_activity("Watch Settings", hdr, 2, rows, 5);
     gui_twatch_scroll_labels(haptic);
     gui_twatch_scroll_labels(zone);
     gui_twatch_scroll_labels(boot);
@@ -2647,6 +2821,12 @@ static void handle_twatch_watch_prefs(void)
             prefs ^= TWATCH_PREF_BRUSSELS;
         } else if (event == BTN_TWATCH_BOOT_VIEW) {
             prefs ^= TWATCH_PREF_AUTO_WATCH;
+        } else if (event == BTN_TWATCH_SMART_TIME) {
+            // Return to parent settings after the nested activity: no stale
+            // pointers if a critical confirmation frees managed activities.
+            twatch_haptic_set_level(initial & TWATCH_PREF_HAPTIC_MASK);
+            handle_twatch_smart_time();
+            return;
         } else if (event == BTN_TWATCH_DISPLAY_POLICY) {
             const uint8_t next_policy = screen_policy == TWATCH_PREF_DISPLAY_DIM ? TWATCH_PREF_DISPLAY_OFF
                 : screen_policy == TWATCH_PREF_DISPLAY_OFF ? TWATCH_PREF_DISPLAY_NORMAL : TWATCH_PREF_DISPLAY_DIM;
@@ -3266,6 +3446,11 @@ static void handle_btn(const int32_t btn)
 
     // The 'connect' screen
 #ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+#ifdef TWATCH_FLUID_ENABLED
+    case BTN_TWATCH_INFO_SECURITY:
+        twatch_show_security_center();
+        break;
+#endif
     case BTN_TWATCH_WATCH:
         if (!keychain_get() && !show_connect_screen) {
             if (twatch_watch_can_enter()) {
@@ -3431,9 +3616,24 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
             twatch_face_refresh();
         }
 #endif
+#ifdef TWATCH_FLUID_ENABLED
+        // Dedicated root-only selection, never forwarded to the GUI event bus.
+        if (!show_watch_screen && !show_connect_screen && !gui_twatch_home_pending()
+            && gui_current_activity() == act_dashboard) {
+            const int index = gui_twatch_fluid_take_open();
+            if (index >= 0 && index < NUM_HOME_SCREEN_MENU_ENTRIES) {
+                home_screen_menu_item = (uint8_t)index;
+                main_thread_action = MAIN_THREAD_ACTIVITY_UI_MENU;
+                handle_btn(home_menu_items[home_screen_type][index].btn_id);
+                acted = true;
+            }
+        }
+#endif
         // 1. Process any message if available (do not block if no message available)
-        jade_process_load_in_message(process, false);
-        if (process->ctx.cbor) {
+        if (!acted) {
+            jade_process_load_in_message(process, false);
+        }
+        if (!acted && process->ctx.cbor) {
             main_thread_action = MAIN_THREAD_ACTIVITY_MESSAGE;
             dispatch_message(process);
             acted = true;
@@ -3455,6 +3655,7 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
                     main_thread_action = MAIN_THREAD_ACTIVITY_UI_MENU;
                     handle_btn(ev_id);
                     acted = true;
+#ifndef TWATCH_FLUID_ENABLED
                 } else if (ev_base == GUI_EVENT) {
                     // Low-level gui event from the generic home screen
                     const size_t nbtns = sizeof(home_menu_items[0]) / sizeof(home_menu_items[0][0]);
@@ -3480,6 +3681,7 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
                         handle_btn(menu_item->btn_id);
                         acted = true;
                     }
+#endif // !TWATCH_FLUID_ENABLED
                 }
             }
         }
@@ -3549,10 +3751,12 @@ void dashboard_process(void* process_ptr)
     gui_view_node_t* label = NULL;
     gui_activity_t* const act_home = make_home_screen_activity(device_name, running_app_info.version,
         &home_screen_selected_entry, &home_screen_next_entry, &status_light, &status_text, &label);
+#ifndef TWATCH_FLUID_ENABLED
     JADE_ASSERT(home_screen_selected_entry.symbol);
     JADE_ASSERT(home_screen_selected_entry.text);
     JADE_ASSERT(home_screen_next_entry.symbol);
     JADE_ASSERT(home_screen_next_entry.text);
+#endif
     JADE_ASSERT(status_light);
     JADE_ASSERT(status_text);
     JADE_ASSERT(label);
