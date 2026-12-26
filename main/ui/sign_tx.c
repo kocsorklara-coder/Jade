@@ -286,11 +286,19 @@ static gui_activity_t* make_input_output_activities(const char* title, const boo
     gui_make_hsplit(&splitamount, GUI_SPLIT_RELATIVE, 2, 65, 35);
 
     gui_view_node_t* amountvalue;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    gui_make_text_font(&amountvalue, amount, TFT_WHITE, strlen(amount) <= 4 ? DEJAVU24_FONT : GUI_DEFAULT_FONT);
+#else
     gui_make_text(&amountvalue, amount, TFT_WHITE);
+#endif
     gui_set_align(amountvalue, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(amountvalue, splitamount);
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    gui_make_text(&ticker_node, ticker, strcmp(ticker, TICKER_BTC) == 0 ? 0x5F76 : TFT_WHITE);
+#else
     gui_make_text(&ticker_node, ticker, TFT_WHITE);
+#endif
     gui_set_align(ticker_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(ticker_node, splitamount);
 
@@ -315,7 +323,11 @@ static gui_activity_t* make_input_output_activities(const char* title, const boo
     gui_view_node_t* warning = NULL;
     if (warnings[0]) {
         char* warning_msg = join_warnings(warnings);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        gui_make_text(&warning, warning_msg, TFT_ORANGE);
+#else
         gui_make_text(&warning, warning_msg, TFT_WHITE);
+#endif
         gui_set_align(warning, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
 
         *actwarning = make_show_single_value_activity("Warning", warning_msg, show_help);
@@ -707,7 +719,11 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
     const bool is_btc = strcmp(ticker, TICKER_BTC) == 0;
     gui_make_hsplit(&splitfee, GUI_SPLIT_RELATIVE, 3, 18, is_btc ? 60 : 52, is_btc ? 22 : 30);
 
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    gui_make_text(&node, "Fee:", 0x5F76);
+#else
     gui_make_text(&node, "Fee:", TFT_WHITE);
+#endif
     gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(node, splitfee);
 
@@ -719,7 +735,11 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
         }
     }
     gui_view_node_t* amountvalue;
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+    gui_make_text_font(&amountvalue, feeamount, fee_color, strlen(feeamount) <= 4 ? DEJAVU24_FONT : GUI_DEFAULT_FONT);
+#else
     gui_make_text(&amountvalue, feeamount, fee_color);
+#endif
 
     gui_set_align(amountvalue, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(amountvalue, splitfee);
@@ -738,7 +758,11 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
     gui_view_node_t* warning = NULL;
     if (num_warnings) {
         char* warning_msg = join_warnings(warnings);
+#ifdef CONFIG_BOARD_TYPE_TTGO_TWATCHS3
+        gui_make_text(&warning, warning_msg, TFT_ORANGE);
+#else
         gui_make_text(&warning, warning_msg, TFT_WHITE);
+#endif
         free(warning_msg);
         gui_set_align(warning, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
 
@@ -753,7 +777,7 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
     btn_data_t hdrbtns[] = { { .txt = "X", .font = GUI_TITLE_FONT, .ev_id = BTN_SIGNTX_REJECT },
         {
 #if defined(CONFIG_BOARD_TYPE_TTGO_TWATCHS3) && defined(CONFIG_DISPLAY_TOUCH_DIRECT)
-            .txt = "3s", .font = GUI_DEFAULT_FONT,
+            .txt = "Hold 3s", .font = UBUNTU16_FONT,
 #else
             .txt = "S", .font = VARIOUS_SYMBOLS_FONT,
 #endif
