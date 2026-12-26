@@ -290,7 +290,7 @@ static gui_activity_t* make_input_output_activities(const char* title, const boo
     gui_set_align(amountvalue, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(amountvalue, splitamount);
 
-    gui_make_text(&ticker_node, ticker, TFT_WHITE);
+    gui_make_text(&ticker_node, ticker, strcmp(ticker, TICKER_BTC) == 0 ? 0x5F76 : TFT_WHITE);
     gui_set_align(ticker_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(ticker_node, splitamount);
 
@@ -315,7 +315,7 @@ static gui_activity_t* make_input_output_activities(const char* title, const boo
     gui_view_node_t* warning = NULL;
     if (warnings[0]) {
         char* warning_msg = join_warnings(warnings);
-        gui_make_text(&warning, warning_msg, TFT_WHITE);
+        gui_make_text(&warning, warning_msg, TFT_ORANGE);
         gui_set_align(warning, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
 
         *actwarning = make_show_single_value_activity("Warning", warning_msg, show_help);
@@ -707,7 +707,7 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
     const bool is_btc = strcmp(ticker, TICKER_BTC) == 0;
     gui_make_hsplit(&splitfee, GUI_SPLIT_RELATIVE, 3, 18, is_btc ? 60 : 52, is_btc ? 22 : 30);
 
-    gui_make_text(&node, "Fee:", TFT_WHITE);
+    gui_make_text(&node, "Fee:", 0x5F76);
     gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(node, splitfee);
 
@@ -738,7 +738,7 @@ static gui_activity_t* make_final_confirmation_activities(const char* title, con
     gui_view_node_t* warning = NULL;
     if (num_warnings) {
         char* warning_msg = join_warnings(warnings);
-        gui_make_text(&warning, warning_msg, TFT_WHITE);
+        gui_make_text(&warning, warning_msg, TFT_ORANGE);
         free(warning_msg);
         gui_set_align(warning, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
 
