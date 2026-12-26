@@ -2,6 +2,12 @@
 
 **LilyGO T-Display S3 Pro Camera — experimental DIY Professional branch:** [features, secure build steps and test status](diy/S3PRO_PROFESSIONAL.md).
 
+### S3 Pro floating menu
+
+![Five positions of the S3 Pro floating menu](diy/s3pro-floating-menu-preview.png)
+
+*Rendered UI preview showing the five carousel positions; not a photograph of the device.*
+
 * DO NOT ATTEMPT TO BUILD/FLASH WITH OFFICIAL BLOCKSTREAM JADE HARDWARE UNITS
 
 The below instructions are for developers with access to Jade development
